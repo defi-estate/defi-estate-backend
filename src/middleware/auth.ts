@@ -11,8 +11,10 @@ export type { UserRole } from '../repositories/UserRepository';
  * request is anonymous or the token is invalid). Route handlers then call
  * `requireUser` / `requireRole` to enforce access.
  */
+// Unnamed on purpose: each route group gets its own derive, and a `seed` would be
+// JSON-serialised by Elysia, which fails on services holding a database client.
 export const authPlugin = (auth: AuthService) =>
-  new Elysia({ name: 'auth', seed: auth }).derive({ as: 'scoped' }, async ({ request }) => ({
+  new Elysia().derive({ as: 'scoped' }, async ({ request }) => ({
     user: await auth.authenticate(request.headers.get('authorization')),
   }));
 

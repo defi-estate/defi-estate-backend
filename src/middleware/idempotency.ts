@@ -94,7 +94,7 @@ export function idempotency({
   const pending = new WeakMap<Request, IdempotencyRecord>();
 
   return (
-    new Elysia({ name: 'idempotency', seed: store })
+    new Elysia({ name: 'idempotency' })
       .onBeforeHandle({ as: 'global' }, async ({ request, body, set }) => {
         if (!store || request.method !== 'POST') return;
         const key = request.headers.get(HEADER);

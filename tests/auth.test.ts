@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'bun:test';
 import { Keypair } from '@stellar/stellar-sdk';
 import { AuthService } from '../src/services/AuthService';
+import { InMemoryIdempotencyStore } from '../src/middleware/idempotency';
 import { InMemoryUserRepository } from '../src/repositories/UserRepository';
 import { buildTestApp, JWT_SECRET } from './helpers';
 
@@ -101,5 +102,19 @@ describe('wallet sign-in', () => {
     auth.createChallenge(Keypair.random().publicKey());
     auth.createChallenge(Keypair.random().publicKey());
     expect(() => auth.createChallenge(Keypair.random().publicKey())).toThrow(/Too many/);
+  });
+});
+
+describe('plugin wiring', () => {
+  it('boots with dependencies that hold cyclic references, like a database client', async () => {
+    const users = new InMemoryUserRepository() as InMemoryUserRepository & { self?: unknown };
+    users.self = users;
+    const store = new InMemoryIdempotencyStore() as InMemoryIdempotencyStore & { self?: unknown };
+    store.self = store;
+    const ctx = buildTestApp({
+      auth: new AuthService({ users, jwtSecret: JWT_SECRET }),
+      idempotencyStore: store,
+    });
+    expect((await ctx.call('GET', '/health')).status).toBe(200);
   });
 });
