@@ -1,62 +1,64 @@
 import { Elysia } from 'elysia';
 import { cors } from '@elysiajs/cors';
 import { errorHandler } from './middleware/errorHandler';
-import { requestLogger } from './middleware/requestLogger';
+import { requestLogger, type RequestLogEntry } from './middleware/requestLogger';
 import { rateLimit } from './middleware/rateLimit';
-import { idempotency } from './middleware/idempotency';
+import { idempotency, type IdempotencyStore } from './middleware/idempotency';
 import { healthRoutes } from './routes/health';
+import { authRoutes } from './routes/auth';
 import { propertyRoutes } from './routes/properties';
-import { distributionRoutes } from './routes/distributions';
 import { kycRoutes } from './routes/kyc';
 import { auditRoutes } from './routes/audit';
-import { authPlugin } from './middleware/auth';
+import { distributionRoutes } from './routes/distributions';
+import type { AuthService } from './services/AuthService';
+import type { AuditService } from './services/AuditService';
+import type { ContractGateway } from './services/StellarService';
+import type { DistributionService } from './services/DistributionService';
+import type { NotificationQueue } from './services/NotificationService';
+import type { StorageService } from './services/StorageService';
 import type { PropertyRepository } from './repositories/PropertyRepository';
 import type { KycRepository } from './repositories/KycRepository';
-import type { StellarService } from './services/StellarService';
-import type { DistributionService } from './services/DistributionService';
-import type { IdempotencyStore } from './middleware/idempotency';
-import type { AuditService } from './services/AuditService';
+import type { TransactionRepository } from './repositories/TransactionRepository';
+import type { HolderBalanceRepository } from './repositories/HolderBalanceRepository';
 
 export interface AppDeps {
+  auth: AuthService;
   properties: PropertyRepository;
   kyc: KycRepository;
-  corsOrigins: string[];
-  stellar?: StellarService;
-  distributions?: DistributionService;
   audit?: AuditService;
+  transactions?: TransactionRepository;
+  holders?: HolderBalanceRepository;
+  contracts?: ContractGateway;
+  storage?: StorageService;
+  distributions?: DistributionService;
+  notifications?: NotificationQueue;
+  corsOrigins: string[];
   rateLimitPerMinute?: number;
+  trustProxy?: boolean;
   idempotencyStore?: IdempotencyStore;
+  pingDatabase?: () => Promise<void>;
+  /** Replace the request log sink (tests pass a no-op). */
+  logRequest?: (entry: RequestLogEntry) => void;
 }
 
-/** Base app without swagger, so tests can import it cheaply. */
-export function createApp({
-  properties,
-  kyc,
-  corsOrigins,
-  stellar,
-  distributions,
-  audit,
-  rateLimitPerMinute,
-  idempotencyStore,
-}: AppDeps) {
-  let app = new Elysia()
-    .use(cors({ origin: corsOrigins }))
-    .use(requestLogger)
-    .use(rateLimit({ limitPerMinute: rateLimitPerMinute }))
-    .use(idempotency({ store: idempotencyStore }))
+/** The API without swagger, so tests can build it cheaply from in-memory dependencies. */
+export function createApp(deps: AppDeps) {
+  const { auth, properties, kyc, audit, distributions } = deps;
+
+  const app = new Elysia()
     .use(errorHandler)
-    .use(authPlugin)
-    .use(healthRoutes)
-    .use(propertyRoutes(properties, stellar))
-    .use(kycRoutes({ kyc }));
+    .use(cors({ origin: deps.corsOrigins }))
+    .use(requestLogger(deps.logRequest))
+    .use(rateLimit({ limitPerMinute: deps.rateLimitPerMinute, trustProxy: deps.trustProxy }))
+    .use(idempotency({ store: deps.idempotencyStore }))
+    .use(healthRoutes({ pingDatabase: deps.pingDatabase }))
+    .use(authRoutes(auth))
+    .use(propertyRoutes(deps))
+    .use(kycRoutes({ auth, kyc, audit, notifications: deps.notifications }));
 
-  if (distributions) {
-    app = app.use(distributionRoutes(distributions));
-  }
-
-  if (audit) {
-    app = app.use(auditRoutes({ audit }));
-  }
-
-  return app;
+  return app
+    .use(audit ? auditRoutes({ auth, audit }) : new Elysia())
+    .use(distributions ? distributionRoutes({ auth, properties, distributions, audit }) : new Elysia());
 }
+
+export type App = ReturnType<typeof createApp>;
