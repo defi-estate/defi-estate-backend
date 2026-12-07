@@ -1,411 +1,364 @@
 import { Elysia, t } from 'elysia';
 import { fileTypeFromBuffer } from 'file-type';
 import {
-  allowedTransitions,
+  apiErrorSchema,
+  apiSuccessSchema,
   createPropertySchema,
+  mintSchema,
+  paginatedPropertiesResponseSchema,
   propertyQuerySchema,
+  propertyResponseSchema,
   updatePropertySchema,
+  whitelistSchema,
   type ApiSuccess,
+  type ContractTransaction,
+  type HolderBalance,
   type Paginated,
   type Property,
-  type PropertyStatus,
+  type PropertyImage,
+  type TransactionKind,
 } from '../shared';
-import { HttpError } from '../middleware/errorHandler';
-import { authPlugin, requireRole } from '../middleware/auth';
+import { HttpError } from '../lib/errors';
+import { authPlugin, bearerSecurity, requireRole } from '../middleware/auth';
+import type { AuthService } from '../services/AuthService';
+import type { AuditService } from '../services/AuditService';
+import type { ContractGateway, InvocationResult } from '../services/StellarService';
+import type { StorageService } from '../services/StorageService';
 import type { PropertyRepository } from '../repositories/PropertyRepository';
 import type { KycRepository } from '../repositories/KycRepository';
 import type { TransactionRepository } from '../repositories/TransactionRepository';
 import type { HolderBalanceRepository } from '../repositories/HolderBalanceRepository';
-import type { StellarService } from '../services/StellarService';
-import type { StorageService } from '../services/StorageService';
-import type { AuditService } from '../services/AuditService';
 
 const ok = <T>(data: T): ApiSuccess<T> => ({ success: true, data });
 
 const MAX_IMAGE_BYTES = 5 * 1024 * 1024;
-const ALLOWED_IMAGE_MIME_TYPES = new Set(['image/jpeg', 'image/png', 'image/webp']);
 const IMAGE_EXTENSIONS: Record<string, string> = {
   'image/jpeg': 'jpg',
   'image/png': 'png',
   'image/webp': 'webp',
 };
 
-const errorEnvelope = t.Object({
-  success: t.Literal(false),
-  error: t.Object({
-    code: t.String(),
-    message: t.String(),
-    details: t.Optional(t.Unknown()),
-  }),
+const imageSchema = t.Object({
+  id: t.String(),
+  propertyId: t.String(),
+  url: t.String(),
+  storageKey: t.String(),
+  contentType: t.String(),
+  sizeBytes: t.Number(),
+  createdAt: t.String(),
 });
 
-const propertySchema = t.Object({
-  id: t.String(),
-  name: t.String(),
-  description: t.Optional(t.Union([t.String(), t.Null()])),
-  city: t.String(),
-  country: t.String(),
-  type: t.String(),
-  status: t.String(),
-  tokenContractId: t.Optional(t.Union([t.String(), t.Null()])),
-  yieldBps: t.Optional(t.Union([t.Number(), t.Null()])),
-  createdAt: t.Optional(t.Union([t.String(), t.Date()])),
-  updatedAt: t.Optional(t.Union([t.String(), t.Date()])),
-});
+const propertyWithImagesSchema = t.Composite([
+  propertyResponseSchema,
+  t.Object({ images: t.Array(imageSchema) }),
+]);
 
 const transactionSchema = t.Object({
   id: t.String(),
   propertyId: t.String(),
-  investorId: t.String(),
-  type: t.String(),
-  txHash: t.String(),
-  status: t.String(),
-  result: t.Optional(t.Unknown()),
-  createdAt: t.Optional(t.Union([t.String(), t.Date()])),
+  kind: t.UnionEnum(['whitelist', 'mint', 'distribute']),
+  walletAddress: t.Union([t.String(), t.Null()]),
+  txHash: t.Union([t.String(), t.Null()]),
+  status: t.UnionEnum(['pending', 'submitted', 'confirmed', 'failed']),
+  error: t.Union([t.String(), t.Null()]),
+  createdAt: t.String(),
+  updatedAt: t.String(),
 });
 
-const holderBalanceSchema = t.Object({
+const holderSchema = t.Object({
   propertyId: t.String(),
-  investorId: t.String(),
-  walletAddress: t.String(),
+  holder: t.String(),
   balance: t.String(),
-  updatedAt: t.Optional(t.Union([t.String(), t.Date()])),
+  updatedAt: t.String(),
 });
 
-const successEnvelope = <T extends ReturnType<typeof t.Object>>(data: T) =>
-  t.Object({ success: t.Literal(true), data });
+const idParams = t.Object({ id: t.String({ format: 'uuid' }) });
 
-const paginatedEnvelope = <T extends ReturnType<typeof t.Object>>(item: T) =>
-  successEnvelope(
-    t.Object({
-      items: t.Array(item),
-      page: t.Number(),
-      limit: t.Number(),
-      total: t.Number(),
-      totalPages: t.Number(),
-    }),
-  );
-
-const listResponse = {
-  200: paginatedEnvelope(propertySchema),
-  400: errorEnvelope,
-  404: errorEnvelope,
+const operatorErrors = {
+  400: apiErrorSchema,
+  401: apiErrorSchema,
+  403: apiErrorSchema,
+  404: apiErrorSchema,
 };
-
-const getResponse = {
-  200: successEnvelope(propertySchema),
-  400: errorEnvelope,
-  404: errorEnvelope,
-};
-
-const createResponse = {
-  201: successEnvelope(propertySchema),
-  400: errorEnvelope,
-};
-
-const updateResponse = {
-  200: successEnvelope(propertySchema),
-  400: errorEnvelope,
-  404: errorEnvelope,
-};
-
-const transactionResponse = {
-  201: successEnvelope(transactionSchema),
-  400: errorEnvelope,
-  404: errorEnvelope,
-  409: errorEnvelope,
-};
-
-const holdersResponse = {
-  200: successEnvelope(t.Array(holderBalanceSchema)),
-  400: errorEnvelope,
-  404: errorEnvelope,
-};
-
-function assertValidTransition(current: PropertyStatus, next: PropertyStatus, tokenContractId?: string | null) {
-  if (current === next) return;
-  if (!allowedTransitions[current]?.includes(next)) {
-    throw new HttpError(
-      409,
-      'INVALID_STATUS_TRANSITION',
-      `Cannot transition property status from '${current}' to '${next}'`,
-    );
-  }
-  if (next === 'tokenized' && !tokenContractId) {
-    throw new HttpError(
-      409,
-      'INVALID_STATUS_TRANSITION',
-      'tokenContractId is required when moving a property to tokenized',
-    );
-  }
-}
-
-const whitelistBodySchema = t.Object({
-  investorId: t.String({ minLength: 1 }),
-  walletAddress: t.String({ minLength: 1 }),
-});
-
-const mintBodySchema = t.Object({
-  investorId: t.String({ minLength: 1 }),
-  walletAddress: t.String({ minLength: 1 }),
-  amount: t.String({ minLength: 1 }),
-});
 
 export interface PropertyRouteDeps {
-  repo: PropertyRepository;
-  kycRepo: KycRepository;
-  txRepo: TransactionRepository;
-  holderBalanceRepo: HolderBalanceRepository;
-  stellar: StellarService;
-  storage: StorageService;
+  auth: AuthService;
+  properties: PropertyRepository;
+  kyc?: KycRepository;
+  transactions?: TransactionRepository;
+  holders?: HolderBalanceRepository;
+  contracts?: ContractGateway;
+  storage?: StorageService;
   audit?: AuditService;
 }
 
-export function propertyRoutes({
-  repo,
-  kycRepo,
-  txRepo,
-  holderBalanceRepo,
-  stellar,
-  storage,
-  audit,
-}: PropertyRouteDeps) {
+function unavailable(feature: string): never {
+  throw new HttpError(503, 'FEATURE_UNAVAILABLE', `${feature} is not configured on this server`);
+}
+
+export function propertyRoutes(deps: PropertyRouteDeps) {
+  const { auth, properties, audit } = deps;
+
+  const load = async (id: string): Promise<Property> => {
+    const property = await properties.get(id);
+    if (!property) throw new HttpError(404, 'PROPERTY_NOT_FOUND', 'Property not found');
+    return property;
+  };
+
+  const loadTokenized = async (id: string): Promise<Property & { tokenContractId: string }> => {
+    const property = await load(id);
+    if (property.status !== 'tokenized' || !property.tokenContractId) {
+      throw new HttpError(409, 'PROPERTY_NOT_TOKENIZED', 'Property has no token contract');
+    }
+    return property as Property & { tokenContractId: string };
+  };
+
+  const assertKycApproved = async (walletAddress: string) => {
+    const kyc = deps.kyc ?? unavailable('KYC');
+    const latest = await kyc.latestForUser(walletAddress);
+    if (latest?.status !== 'approved') {
+      throw new HttpError(403, 'KYC_NOT_APPROVED', 'Investor KYC is not approved');
+    }
+  };
+
+  /** Records the call as pending, runs it, then stores the outcome either way. */
+  const recordContractCall = async (
+    propertyId: string,
+    kind: TransactionKind,
+    walletAddress: string,
+    call: (contracts: ContractGateway) => Promise<InvocationResult>,
+  ): Promise<ContractTransaction> => {
+    const contracts = deps.contracts ?? unavailable('Stellar contract calls');
+    const transactions = deps.transactions ?? unavailable('Transaction storage');
+    const pending = await transactions.create({ propertyId, kind, walletAddress });
+    try {
+      const { txHash } = await call(contracts);
+      return await transactions.complete(pending.id, { status: 'confirmed', txHash });
+    } catch (error) {
+      const details = error instanceof HttpError ? (error.details as { txHash?: string }) : undefined;
+      await transactions.complete(pending.id, {
+        status: 'failed',
+        txHash: details?.txHash ?? null,
+        error: error instanceof Error ? error.message : String(error),
+      });
+      throw error;
+    }
+  };
+
   return new Elysia({ prefix: '/properties', detail: { tags: ['Properties'] } })
-    .use(authPlugin)
+    .use(authPlugin(auth))
     .get(
       '/',
       async ({ query }): Promise<ApiSuccess<Paginated<Property>>> =>
-        ok(await repo.list(propertyQuerySchema.parse(query))),
+        ok(await properties.list(propertyQuerySchema.parse(query))),
       {
-        detail: {
-          summary: 'List properties',
-          parameters: [
-            { name: 'page', in: 'query', schema: { type: 'integer', minimum: 1 } },
-            { name: 'limit', in: 'query', schema: { type: 'integer', minimum: 1 } },
-            { name: 'city', in: 'query', schema: { type: 'string' } },
-            { name: 'country', in: 'query', schema: { type: 'string' } },
-            { name: 'type', in: 'query', schema: { type: 'string' } },
-            { name: 'status', in: 'query', schema: { type: 'string' } },
-            { name: 'minYield', in: 'query', schema: { type: 'number' } },
-            { name: 'sort', in: 'query', schema: { type: 'string', enum: ['yield_desc', 'newest'] } },
-          ],
-        },
-        response: listResponse,
+        detail: { summary: 'List properties' },
+        response: { 200: apiSuccessSchema(paginatedPropertiesResponseSchema), 400: apiErrorSchema },
       },
     )
     .get(
       '/:id',
-      async ({ params }) => {
-        const property = await repo.get(params.id);
-        if (!property) throw new HttpError(404, 'PROPERTY_NOT_FOUND', 'Property not found');
-        const images = await repo.listImages(property.id);
-        return ok({ ...property, images });
+      async ({ params }): Promise<ApiSuccess<Property & { images: PropertyImage[] }>> => {
+        const property = await load(params.id);
+        return ok({ ...property, images: await properties.listImages(property.id) });
       },
-      { detail: { summary: 'Get a property' }, response: getResponse },
+      {
+        params: idParams,
+        detail: { summary: 'Get a property with its images' },
+        response: {
+          200: apiSuccessSchema(propertyWithImagesSchema),
+          400: apiErrorSchema,
+          404: apiErrorSchema,
+        },
+      },
     )
     .post(
       '/',
-      async ({ body, set }) => {
-        const property = await repo.create(createPropertySchema.parse(body));
+      async ({ body, set, user }): Promise<ApiSuccess<Property>> => {
+        const operator = requireRole(user, 'operator');
+        const property = await properties.create(createPropertySchema.parse(body));
+        await audit?.log({
+          actor: operator.publicKey,
+          action: 'property.create',
+          entityType: 'property',
+          entityId: property.id,
+          after: property,
+        });
         set.status = 201;
         return ok(property);
       },
       {
-        beforeHandle: requireRole('operator'),
-        detail: { summary: 'Create a property (draft)' },
-        response: createResponse,
+        detail: { summary: 'Create a draft property (operator)', security: bearerSecurity },
+        response: { 201: apiSuccessSchema(propertyResponseSchema), ...operatorErrors },
       },
     )
     .patch(
       '/:id',
-      async ({ params, body, auth }) => {
+      async ({ params, body, user }): Promise<ApiSuccess<Property>> => {
+        const operator = requireRole(user, 'operator');
         const input = updatePropertySchema.parse(body);
-        const existing = await repo.get(params.id);
-        if (!existing) throw new HttpError(404, 'PROPERTY_NOT_FOUND', 'Property not found');
-        if (input.status) {
-          assertValidTransition(
-            existing.status,
-            input.status,
-            input.tokenContractId ?? existing.tokenContractId,
-          );
-        }
-        const property = await repo.update(params.id, input);
-        if (!property) throw new HttpError(404, 'PROPERTY_NOT_FOUND', 'Property not found');
+        const before = await load(params.id);
+        // The repository enforces allowed status transitions.
+        const property = (await properties.update(params.id, input)) ?? (await load(params.id));
         await audit?.log({
-          actor: auth.user.publicKey,
+          actor: operator.publicKey,
           action: 'property.update',
           entityType: 'property',
           entityId: property.id,
-          before: existing,
+          before,
           after: property,
         });
         return ok(property);
       },
       {
-        beforeHandle: requireRole('operator'),
-        detail: { summary: 'Update a property' },
-        response: updateResponse,
+        params: idParams,
+        detail: { summary: 'Update a property (operator)', security: bearerSecurity },
+        response: {
+          200: apiSuccessSchema(propertyResponseSchema),
+          409: apiErrorSchema,
+          ...operatorErrors,
+        },
       },
     )
     .post(
       '/:id/whitelist',
-      async ({ params, body, set, auth }) => {
-        const property = await repo.get(params.id);
-        if (!property) throw new HttpError(404, 'PROPERTY_NOT_FOUND', 'Property not found');
-        if (!property.tokenContractId) {
-          throw new HttpError(409, 'PROPERTY_NOT_TOKENIZED', 'Property has no token contract');
-        }
-
-        const kyc = await kycRepo.getByInvestor(body.investorId);
-        if (!kyc || kyc.status !== 'approved') {
-          throw new HttpError(403, 'KYC_NOT_APPROVED', 'Investor KYC is not approved');
-        }
-
-        const result = await stellar.setWhitelisted({
-          contractId: property.tokenContractId,
-          walletAddress: body.walletAddress,
-        });
-
-        const record = await txRepo.create({
-          propertyId: property.id,
-          investorId: body.investorId,
-          type: 'whitelist',
-          txHash: result.txHash,
-          status: result.status,
-          result: result.result,
-        });
-
+      async ({ params, body, set, user }): Promise<ApiSuccess<ContractTransaction>> => {
+        const operator = requireRole(user, 'operator');
+        const { walletAddress } = whitelistSchema.parse(body);
+        const property = await loadTokenized(params.id);
+        await assertKycApproved(walletAddress);
+        const record = await recordContractCall(property.id, 'whitelist', walletAddress, (c) =>
+          c.setWhitelisted(property.tokenContractId, walletAddress, true),
+        );
         await audit?.log({
-          actor: auth.user.publicKey,
+          actor: operator.publicKey,
           action: 'property.whitelist',
           entityType: 'property',
           entityId: property.id,
           after: record,
         });
-
         set.status = 201;
         return ok(record);
       },
       {
-        beforeHandle: requireRole('operator'),
-        body: whitelistBodySchema,
-        detail: { summary: 'Whitelist an investor on the property token (operator only)' },
-        response: transactionResponse,
+        params: idParams,
+        detail: {
+          summary: 'Whitelist a KYC-approved wallet on the property token (operator)',
+          security: bearerSecurity,
+        },
+        response: {
+          201: apiSuccessSchema(transactionSchema),
+          409: apiErrorSchema,
+          502: apiErrorSchema,
+          503: apiErrorSchema,
+          ...operatorErrors,
+        },
       },
     )
     .post(
       '/:id/mint',
-      async ({ params, body, set, auth }) => {
-        const property = await repo.get(params.id);
-        if (!property) throw new HttpError(404, 'PROPERTY_NOT_FOUND', 'Property not found');
-        if (!property.tokenContractId) {
-          throw new HttpError(409, 'PROPERTY_NOT_TOKENIZED', 'Property has no token contract');
-        }
-
-        const kyc = await kycRepo.getByInvestor(body.investorId);
-        if (!kyc || kyc.status !== 'approved') {
-          throw new HttpError(403, 'KYC_NOT_APPROVED', 'Investor KYC is not approved');
-        }
-
-        const result = await stellar.mint({
-          contractId: property.tokenContractId,
-          walletAddress: body.walletAddress,
-          amount: body.amount,
-        });
-
-        const record = await txRepo.create({
-          propertyId: property.id,
-          investorId: body.investorId,
-          type: 'mint',
-          txHash: result.txHash,
-          status: result.status,
-          result: result.result,
-        });
-
+      async ({ params, body, set, user }): Promise<ApiSuccess<ContractTransaction>> => {
+        const operator = requireRole(user, 'operator');
+        const { walletAddress, amount } = mintSchema.parse(body);
+        const property = await loadTokenized(params.id);
+        await assertKycApproved(walletAddress);
+        const record = await recordContractCall(property.id, 'mint', walletAddress, (c) =>
+          c.mint(property.tokenContractId, walletAddress, BigInt(amount)),
+        );
         await audit?.log({
-          actor: auth.user.publicKey,
+          actor: operator.publicKey,
           action: 'property.mint',
           entityType: 'property',
           entityId: property.id,
-          after: record,
+          after: { ...record, amount },
         });
-
         set.status = 201;
         return ok(record);
       },
       {
-        beforeHandle: requireRole('operator'),
-        body: mintBodySchema,
-        detail: { summary: 'Mint property tokens to an investor (operator only)' },
-        response: transactionResponse,
+        params: idParams,
+        detail: {
+          summary: 'Mint property shares to a KYC-approved wallet (operator)',
+          security: bearerSecurity,
+        },
+        response: {
+          201: apiSuccessSchema(transactionSchema),
+          409: apiErrorSchema,
+          502: apiErrorSchema,
+          503: apiErrorSchema,
+          ...operatorErrors,
+        },
       },
     )
     .get(
       '/:id/holders',
-      async ({ params }) => {
-        const property = await repo.get(params.id);
-        if (!property) throw new HttpError(404, 'PROPERTY_NOT_FOUND', 'Property not found');
-        return ok(await holderBalanceRepo.listByProperty(params.id));
+      async ({ params, user }): Promise<ApiSuccess<HolderBalance[]>> => {
+        requireRole(user, 'operator');
+        const holders = deps.holders ?? unavailable('Holder balances');
+        const property = await load(params.id);
+        return ok(await holders.listByProperty(property.id));
       },
       {
-        beforeHandle: requireRole('operator'),
-        detail: { summary: 'List token holders for a property (operator only)' },
-        response: holdersResponse,
+        params: idParams,
+        detail: { summary: 'List token holders (operator)', security: bearerSecurity },
+        response: {
+          200: apiSuccessSchema(t.Array(holderSchema)),
+          503: apiErrorSchema,
+          ...operatorErrors,
+        },
       },
     )
     .post(
       '/:id/images',
-      async ({ params, body, set }) => {
-        const property = await repo.get(params.id);
-        if (!property) throw new HttpError(404, 'PROPERTY_NOT_FOUND', 'Property not found');
+      async ({ params, body, set, user }): Promise<ApiSuccess<PropertyImage>> => {
+        requireRole(user, 'operator');
+        const storage = deps.storage ?? unavailable('Image storage');
+        const property = await load(params.id);
 
-        const file = body.file;
-        if (!file) {
-          throw new HttpError(400, 'VALIDATION_ERROR', 'A file field is required');
-        }
-
-        const buffer = Buffer.from(await file.arrayBuffer());
-        if (buffer.byteLength === 0) {
+        const bytes = new Uint8Array(await body.file.arrayBuffer());
+        if (bytes.byteLength === 0) {
           throw new HttpError(400, 'VALIDATION_ERROR', 'Uploaded file is empty');
         }
-        if (buffer.byteLength > MAX_IMAGE_BYTES) {
-          throw new HttpError(400, 'VALIDATION_ERROR', 'Uploaded file exceeds the 5 MB limit');
+        if (bytes.byteLength > MAX_IMAGE_BYTES) {
+          throw new HttpError(413, 'FILE_TOO_LARGE', 'Uploaded file exceeds the 5 MB limit');
         }
-
-        const detected = await fileTypeFromBuffer(buffer);
-        if (!detected || !ALLOWED_IMAGE_MIME_TYPES.has(detected.mime)) {
+        // Trust the file's magic bytes, not the client-supplied content type.
+        const detected = await fileTypeFromBuffer(bytes);
+        const extension = detected && IMAGE_EXTENSIONS[detected.mime];
+        if (!detected || !extension) {
           throw new HttpError(
-            400,
-            'VALIDATION_ERROR',
-            'Unsupported file type: only JPEG, PNG and WebP images are allowed',
+            415,
+            'UNSUPPORTED_MEDIA_TYPE',
+            'Only JPEG, PNG and WebP images are allowed',
           );
         }
 
-        const extension = IMAGE_EXTENSIONS[detected.mime];
-        const key = `properties/${property.id}/${crypto.randomUUID()}.${extension}`;
+        const storageKey = `properties/${property.id}/${crypto.randomUUID()}.${extension}`;
         const { url } = await storage.upload({
-          key,
-          body: buffer,
+          key: storageKey,
+          body: bytes,
           contentType: detected.mime,
         });
-
-        const image = await repo.addImage({
-          propertyId: property.id,
+        const image = await properties.addImage(property.id, {
+          storageKey,
           url,
-          key,
           contentType: detected.mime,
-          size: buffer.byteLength,
+          sizeBytes: bytes.byteLength,
         });
-
         set.status = 201;
         return ok(image);
       },
       {
-        beforeHandle: requireRole('operator'),
-        body: t.Object({
-          file: t.File({ maxSize: MAX_IMAGE_BYTES }),
-        }),
-        detail: { summary: 'Upload a property image (operator only)' },
+        params: idParams,
+        body: t.Object({ file: t.File() }),
+        detail: { summary: 'Upload a property image (operator)', security: bearerSecurity },
+        response: {
+          201: apiSuccessSchema(imageSchema),
+          413: apiErrorSchema,
+          415: apiErrorSchema,
+          503: apiErrorSchema,
+          ...operatorErrors,
+        },
       },
     );
 }
