@@ -38,7 +38,12 @@ describe('request logger', () => {
     expect(res.headers.get('x-request-id')).toBe('req-123');
     await Bun.sleep(5);
     expect(lines).toHaveLength(1);
-    expect(lines[0]).toMatchObject({ requestId: 'req-123', method: 'GET', path: '/x', status: 200 });
+    expect(lines[0]).toMatchObject({
+      requestId: 'req-123',
+      method: 'GET',
+      path: '/x',
+      status: 200,
+    });
   });
 
   it('replaces a malformed request id', async () => {
