@@ -10,7 +10,7 @@ import {
   uniqueIndex,
   uuid,
 } from 'drizzle-orm/pg-core';
-import { PROPERTY_STATUSES, PROPERTY_TYPES } from '../shared';
+import { KYC_STATUSES, PROPERTY_STATUSES, PROPERTY_TYPES } from '../shared';
 
 export const propertyStatus = pgEnum('property_status', PROPERTY_STATUSES);
 export const propertyType = pgEnum('property_type', PROPERTY_TYPES);
@@ -25,9 +25,6 @@ export const users = pgTable('users', {
   createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
   updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
 });
-
-export const KYC_STATUSES = ['pending', 'approved', 'rejected'] as const;
-export type KycStatus = (typeof KYC_STATUSES)[number];
 
 export const kycStatus = pgEnum('kyc_status', KYC_STATUSES);
 
@@ -48,16 +45,24 @@ export const properties = pgTable('properties', {
   updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
 });
 
-export const kycSubmissions = pgTable('kyc_submissions', {
-  id: uuid('id').primaryKey().defaultRandom(),
-  userId: uuid('user_id').notNull(),
-  status: kycStatus('status').notNull().default('pending'),
-  reviewedBy: uuid('reviewed_by'),
-  reviewedAt: timestamp('reviewed_at', { withTimezone: true }),
-  notes: text('notes'),
-  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
-  updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
-});
+/** KYC submissions are keyed by the investor's Stellar public key, the identity the API authenticates. */
+export const kycSubmissions = pgTable(
+  'kyc_submissions',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    userId: text('user_public_key').notNull(),
+    status: kycStatus('status').notNull().default('pending'),
+    reviewedBy: text('reviewed_by'),
+    reviewedAt: timestamp('reviewed_at', { withTimezone: true }),
+    notes: text('notes'),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+    updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => [
+    index('kyc_submissions_user_idx').on(table.userId),
+    index('kyc_submissions_status_idx').on(table.status),
+  ],
+);
 
 export const propertyImages = pgTable('property_images', {
   id: uuid('id').primaryKey().defaultRandom(),
@@ -163,9 +168,8 @@ export const notificationStatus = pgEnum('notification_status', NOTIFICATION_STA
 
 export const notifications = pgTable('notifications', {
   id: uuid('id').primaryKey().defaultRandom(),
-  userId: uuid('user_id')
-    .notNull()
-    .references(() => users.id, { onDelete: 'cascade' }),
+  /** Recipient's Stellar public key; the email address is looked up in `users` at send time. */
+  recipient: text('recipient').notNull(),
   type: text('type').notNull(),
   payload: jsonb('payload').$type<Record<string, unknown>>().notNull(),
   status: notificationStatus('status').notNull().default('pending'),
