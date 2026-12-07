@@ -1,4 +1,15 @@
-import { integer, jsonb, pgEnum, pgTable, primaryKey, text, timestamp, uniqueIndex, uuid } from 'drizzle-orm/pg-core';
+import {
+  index,
+  integer,
+  jsonb,
+  pgEnum,
+  pgTable,
+  primaryKey,
+  text,
+  timestamp,
+  uniqueIndex,
+  uuid,
+} from 'drizzle-orm/pg-core';
 import { PROPERTY_STATUSES, PROPERTY_TYPES } from '../shared';
 
 export const propertyStatus = pgEnum('property_status', PROPERTY_STATUSES);
@@ -48,16 +59,6 @@ export const kycSubmissions = pgTable('kyc_submissions', {
   updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
 });
 
-export const auditLogs = pgTable('audit_logs', {
-  id: uuid('id').primaryKey().defaultRandom(),
-  actorId: uuid('actor_id').notNull(),
-  action: text('action').notNull(),
-  entityType: text('entity_type').notNull(),
-  entityId: uuid('entity_id').notNull(),
-  metadata: jsonb('metadata').$type<Record<string, unknown>>(),
-  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
-});
-
 export const propertyImages = pgTable('property_images', {
   id: uuid('id').primaryKey().defaultRandom(),
   propertyId: uuid('property_id')
@@ -90,21 +91,25 @@ export const idempotencyKeys = pgTable(
 export type IdempotencyKeyRow = typeof idempotencyKeys.$inferSelect;
 export type NewIdempotencyKeyRow = typeof idempotencyKeys.$inferInsert;
 
-export const auditLog = pgTable('audit_log', {
-  id: uuid('id').primaryKey().defaultRandom(),
-  actor: text('actor').notNull(),
-  action: text('action').notNull(),
-  entityType: text('entity_type').notNull(),
-  entityId: uuid('entity_id').notNull(),
-  before: jsonb('before').$type<Record<string, unknown> | null>(),
-  after: jsonb('after').$type<Record<string, unknown> | null>(),
-  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
-});
+/** Append-only record of operator actions. `actor` is the operator's Stellar public key. */
+export const auditLog = pgTable(
+  'audit_log',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    actor: text('actor').notNull(),
+    action: text('action').notNull(),
+    entityType: text('entity_type').notNull(),
+    entityId: uuid('entity_id').notNull(),
+    before: jsonb('before').$type<unknown>(),
+    after: jsonb('after').$type<unknown>(),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => [index('audit_log_entity_idx').on(table.entityType, table.entityId)],
+);
 
 export type PropertyRow = typeof properties.$inferSelect;
 export type UserRow = typeof users.$inferSelect;
 export type KycSubmissionRow = typeof kycSubmissions.$inferSelect;
-export type AuditLogRow = typeof auditLogs.$inferSelect;
 export type AuditEntryRow = typeof auditLog.$inferSelect;
 export type NewAuditEntryRow = typeof auditLog.$inferInsert;
 
