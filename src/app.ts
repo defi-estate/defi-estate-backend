@@ -46,11 +46,12 @@ export function createApp(deps: AppDeps) {
   const { auth, properties, kyc, audit, distributions } = deps;
 
   const app = new Elysia()
+    // Before errorHandler: its onError must run to release the key when a handler throws.
+    .use(idempotency({ store: deps.idempotencyStore }))
     .use(errorHandler)
     .use(cors({ origin: deps.corsOrigins }))
     .use(requestLogger(deps.logRequest))
     .use(rateLimit({ limitPerMinute: deps.rateLimitPerMinute, trustProxy: deps.trustProxy }))
-    .use(idempotency({ store: deps.idempotencyStore }))
     .use(healthRoutes({ pingDatabase: deps.pingDatabase }))
     .use(authRoutes(auth))
     .use(propertyRoutes(deps))

@@ -140,13 +140,28 @@ export function idempotency({
     .onAfterHandle({ as: 'global' }, async ({ request, set, responseValue }) => {
       const record = pending.get(request);
       if (!record || !store) return;
-      const status = typeof set.status === 'number' ? set.status : 200;
-      if (status >= 200 && status < 300) {
-        await store.put({ ...record, statusCode: status, response: responseValue });
+      try {
+        const status = typeof set.status === 'number' ? set.status : 200;
+        if (status >= 200 && status < 300) {
+          await store.put({ ...record, statusCode: status, response: responseValue });
+        }
+      } finally {
+        release(request);
       }
     })
+    // A thrown error skips onAfterHandle; free the key so the client can retry.
+    // Register this plugin before the error handler, which ends the onError chain.
+    .onError({ as: 'global' }, ({ request }) => {
+      release(request);
+    })
     .onAfterResponse({ as: 'global' }, ({ request }) => {
-      const record = pending.get(request);
-      if (record) inFlight.delete(`${record.route}\n${record.key}`);
+      release(request);
     });
+
+  function release(request: Request): void {
+    const record = pending.get(request);
+    if (!record) return;
+    pending.delete(request);
+    inFlight.delete(`${record.route}\n${record.key}`);
+  }
 }
