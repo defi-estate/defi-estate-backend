@@ -16,7 +16,10 @@ export interface DistributionRepository {
   listByProperty(propertyId: string): Promise<Distribution[]>;
   /** Inserts a pending distribution; returns null if one already exists for the period. */
   create(input: NewDistribution): Promise<Distribution | null>;
-  update(id: string, patch: { status: DistributionStatus; txHashes: string[] }): Promise<Distribution>;
+  update(
+    id: string,
+    patch: { status: DistributionStatus; txHashes: string[] },
+  ): Promise<Distribution>;
 }
 
 function toDistribution(row: DistributionRow): Distribution {
@@ -45,7 +48,11 @@ export class DrizzleDistributionRepository implements DistributionRepository {
 
   async create(input: NewDistribution): Promise<Distribution | null> {
     // The unique (property_id, period) index turns a concurrent duplicate into a no-op.
-    const [row] = await this.db.insert(distributions).values(input).onConflictDoNothing().returning();
+    const [row] = await this.db
+      .insert(distributions)
+      .values(input)
+      .onConflictDoNothing()
+      .returning();
     return row ? toDistribution(row) : null;
   }
 

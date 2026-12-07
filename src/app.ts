@@ -58,7 +58,9 @@ export function createApp(deps: AppDeps) {
 
   return app
     .use(audit ? auditRoutes({ auth, audit }) : new Elysia())
-    .use(distributions ? distributionRoutes({ auth, properties, distributions, audit }) : new Elysia());
+    .use(
+      distributions ? distributionRoutes({ auth, properties, distributions, audit }) : new Elysia(),
+    );
 }
 
 export type App = ReturnType<typeof createApp>;

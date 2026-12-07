@@ -10,7 +10,11 @@ const envSchema = z.object({
   CORS_ALLOWED_ORIGINS: z.string().default('http://localhost:3000'),
   STELLAR_NETWORK: z.enum(['testnet', 'mainnet']).default('testnet'),
   JWT_SECRET: z.string().min(32, 'JWT_SECRET must be at least 32 characters long'),
-  JWT_TTL_SECONDS: z.coerce.number().int().positive().default(24 * 60 * 60),
+  JWT_TTL_SECONDS: z.coerce
+    .number()
+    .int()
+    .positive()
+    .default(24 * 60 * 60),
   OPERATOR_PUBLIC_KEY: optional(
     z.string().regex(/^G[A-Z2-7]{55}$/, 'OPERATOR_PUBLIC_KEY must be a valid Stellar public key'),
   ),
@@ -32,7 +36,9 @@ const envSchema = z.object({
   INDEXER_POLL_INTERVAL_MS: z.coerce.number().int().positive().default(15000),
 });
 
-export type ApiEnv = Omit<z.infer<typeof envSchema>, 'STELLAR_RPC_URL'> & { STELLAR_RPC_URL: string };
+export type ApiEnv = Omit<z.infer<typeof envSchema>, 'STELLAR_RPC_URL'> & {
+  STELLAR_RPC_URL: string;
+};
 
 const DEFAULT_RPC_URLS: Record<ApiEnv['STELLAR_NETWORK'], string> = {
   testnet: 'https://soroban-testnet.stellar.org',

@@ -39,7 +39,12 @@ export interface DistributionRouteDeps {
   audit?: AuditService;
 }
 
-export function distributionRoutes({ auth, properties, distributions, audit }: DistributionRouteDeps) {
+export function distributionRoutes({
+  auth,
+  properties,
+  distributions,
+  audit,
+}: DistributionRouteDeps) {
   const loadTokenized = async (id: string) => {
     const property = await properties.get(id);
     if (!property) throw new HttpError(404, 'PROPERTY_NOT_FOUND', 'Property not found');
@@ -49,7 +54,10 @@ export function distributionRoutes({ auth, properties, distributions, audit }: D
     return property;
   };
 
-  return new Elysia({ prefix: '/properties/:id/distributions', detail: { tags: ['Distributions'] } })
+  return new Elysia({
+    prefix: '/properties/:id/distributions',
+    detail: { tags: ['Distributions'] },
+  })
     .use(authPlugin(auth))
     .get(
       '/',
@@ -61,7 +69,10 @@ export function distributionRoutes({ auth, properties, distributions, audit }: D
       },
       {
         params: t.Object({ id: t.String({ format: 'uuid' }) }),
-        detail: { summary: 'List distributions of a property (operator)', security: bearerSecurity },
+        detail: {
+          summary: 'List distributions of a property (operator)',
+          security: bearerSecurity,
+        },
         response: { 200: apiSuccessSchema(t.Array(distributionSchema)), ...errors },
       },
     )

@@ -27,7 +27,10 @@ export function allocateProRata(
   const total = eligible.reduce((sum, b) => sum + b.balance, 0n);
   if (total === 0n) return [];
 
-  const allocations = eligible.map((b) => ({ holder: b.holder, amount: (grossAmount * b.balance) / total }));
+  const allocations = eligible.map((b) => ({
+    holder: b.holder,
+    amount: (grossAmount * b.balance) / total,
+  }));
   const remainder = grossAmount - allocations.reduce((sum, a) => sum + a.amount, 0n);
 
   let largest = 0;

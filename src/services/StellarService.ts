@@ -35,9 +35,16 @@ export interface InvocationResult {
 
 /** The admin-signed contract calls the API makes. Routes depend on this, not on the class. */
 export interface ContractGateway {
-  setWhitelisted(tokenContractId: string, account: string, allowed: boolean): Promise<InvocationResult>;
+  setWhitelisted(
+    tokenContractId: string,
+    account: string,
+    allowed: boolean,
+  ): Promise<InvocationResult>;
   mint(tokenContractId: string, to: string, amount: bigint): Promise<InvocationResult>;
-  distribute(distributorContractId: string, allocations: Map<string, bigint>): Promise<InvocationResult>;
+  distribute(
+    distributorContractId: string,
+    allocations: Map<string, bigint>,
+  ): Promise<InvocationResult>;
 }
 
 const TX_TIMEOUT_SECONDS = 30;

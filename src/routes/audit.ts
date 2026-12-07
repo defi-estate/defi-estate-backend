@@ -39,22 +39,20 @@ export interface AuditRouteDeps {
 
 /** Read-only: audit rows are immutable through the API. */
 export function auditRoutes({ auth, audit }: AuditRouteDeps) {
-  return new Elysia({ prefix: '/audit', detail: { tags: ['Audit'] } })
-    .use(authPlugin(auth))
-    .get(
-      '/',
-      async ({ query, user }): Promise<ApiSuccess<Paginated<AuditEntry>>> => {
-        requireRole(user, 'operator');
-        return { success: true, data: await audit.list(auditQuerySchema.parse(query)) };
+  return new Elysia({ prefix: '/audit', detail: { tags: ['Audit'] } }).use(authPlugin(auth)).get(
+    '/',
+    async ({ query, user }): Promise<ApiSuccess<Paginated<AuditEntry>>> => {
+      requireRole(user, 'operator');
+      return { success: true, data: await audit.list(auditQuerySchema.parse(query)) };
+    },
+    {
+      detail: { summary: 'List audit entries (operator only)', security: bearerSecurity },
+      response: {
+        200: listResponse,
+        400: apiErrorSchema,
+        401: apiErrorSchema,
+        403: apiErrorSchema,
       },
-      {
-        detail: { summary: 'List audit entries (operator only)', security: bearerSecurity },
-        response: {
-          200: listResponse,
-          400: apiErrorSchema,
-          401: apiErrorSchema,
-          403: apiErrorSchema,
-        },
-      },
-    );
+    },
+  );
 }

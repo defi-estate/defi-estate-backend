@@ -45,7 +45,9 @@ const asString = (value: unknown) => (typeof value === 'string' ? value : undefi
  * structs: topics are `[name, ...#[topic] fields]` and data is a map of the
  * remaining fields, e.g. `["transfer", from, to]` with `{ amount }`.
  */
-export function decodeTokenEvent(event: Pick<rpc.Api.EventResponse, 'topic' | 'value'>): TokenEvent {
+export function decodeTokenEvent(
+  event: Pick<rpc.Api.EventResponse, 'topic' | 'value'>,
+): TokenEvent {
   const [name, ...rest] = event.topic.map(native);
   const amount = asAmount(native(event.value));
   switch (name) {
@@ -161,7 +163,10 @@ export class EventIndexer {
     let startLedger: number | undefined;
     if (!pagingToken) {
       const latest = await this.rpc.getLatestLedger();
-      startLedger = Math.max(1, cursor?.lastLedger ? cursor.lastLedger + 1 : latest.sequence - INITIAL_LOOKBACK_LEDGERS);
+      startLedger = Math.max(
+        1,
+        cursor?.lastLedger ? cursor.lastLedger + 1 : latest.sequence - INITIAL_LOOKBACK_LEDGERS,
+      );
     }
 
     for (;;) {

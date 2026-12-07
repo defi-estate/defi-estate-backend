@@ -107,7 +107,12 @@ export class InMemoryKycRepository implements KycRepository {
     const index = this.items.findIndex((item) => item.id === id && item.status === 'pending');
     if (index === -1) return null;
     const now = new Date().toISOString();
-    const updated: KycSubmission = { ...this.items[index]!, ...decision, reviewedAt: now, updatedAt: now };
+    const updated: KycSubmission = {
+      ...this.items[index]!,
+      ...decision,
+      reviewedAt: now,
+      updatedAt: now,
+    };
     this.items[index] = updated;
     return updated;
   }

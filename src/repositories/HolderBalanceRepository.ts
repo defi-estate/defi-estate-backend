@@ -17,7 +17,9 @@ export class DrizzleHolderBalanceRepository implements HolderBalanceRepository {
     const rows = await this.db
       .select()
       .from(holderBalances)
-      .where(and(eq(holderBalances.propertyId, propertyId), sql`${holderBalances.balance}::numeric > 0`))
+      .where(
+        and(eq(holderBalances.propertyId, propertyId), sql`${holderBalances.balance}::numeric > 0`),
+      )
       .orderBy(desc(sql`${holderBalances.balance}::numeric`));
     return rows.map((row) => ({
       propertyId: row.propertyId,

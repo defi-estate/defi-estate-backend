@@ -1,7 +1,11 @@
 import { eq } from 'drizzle-orm';
 import { createDatabase } from './index';
 import { properties } from './schema';
-import { computeSharePriceUsdCents, createPropertySchema, type CreatePropertyInput } from '../shared';
+import {
+  computeSharePriceUsdCents,
+  createPropertySchema,
+  type CreatePropertyInput,
+} from '../shared';
 
 /** Demo listings for local development. Run with `bun run db:seed`; safe to re-run. */
 const demoProperties: CreatePropertyInput[] = [

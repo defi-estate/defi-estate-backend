@@ -55,9 +55,7 @@ function assertValidTransition(
   }
 }
 
-function compareBySort(
-  sort: PropertyQueryInput['sort'],
-): (a: Property, b: Property) => number {
+function compareBySort(sort: PropertyQueryInput['sort']): (a: Property, b: Property) => number {
   if (sort === 'yield_desc') {
     return (a, b) => b.expectedYieldBps - a.expectedYieldBps;
   }

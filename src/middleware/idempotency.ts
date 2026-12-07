@@ -109,7 +109,10 @@ export function idempotency({
       if (existing && existing.expiresAt > now()) {
         if (existing.requestHash !== requestHash) {
           set.status = 422;
-          return fail('IDEMPOTENCY_KEY_REUSED', 'This Idempotency-Key was used with a different body');
+          return fail(
+            'IDEMPOTENCY_KEY_REUSED',
+            'This Idempotency-Key was used with a different body',
+          );
         }
         set.status = existing.statusCode;
         set.headers['idempotent-replayed'] = 'true';
@@ -119,7 +122,10 @@ export function idempotency({
       const lock = `${route}\n${key}`;
       if (inFlight.has(lock)) {
         set.status = 409;
-        return fail('IDEMPOTENCY_IN_PROGRESS', 'A request with this Idempotency-Key is in progress');
+        return fail(
+          'IDEMPOTENCY_IN_PROGRESS',
+          'A request with this Idempotency-Key is in progress',
+        );
       }
       inFlight.add(lock);
       pending.set(request, {

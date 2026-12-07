@@ -135,7 +135,8 @@ export function propertyRoutes(deps: PropertyRouteDeps) {
       const { txHash } = await call(contracts);
       return await transactions.complete(pending.id, { status: 'confirmed', txHash });
     } catch (error) {
-      const details = error instanceof HttpError ? (error.details as { txHash?: string }) : undefined;
+      const details =
+        error instanceof HttpError ? (error.details as { txHash?: string }) : undefined;
       await transactions.complete(pending.id, {
         status: 'failed',
         txHash: details?.txHash ?? null,

@@ -119,7 +119,9 @@ export class DrizzleNotificationService implements NotificationQueue {
         .select({ notification: notifications, email: users.email })
         .from(notifications)
         .leftJoin(users, eq(users.publicKey, notifications.recipient))
-        .where(and(eq(notifications.status, 'pending'), lte(notifications.nextAttemptAt, new Date())))
+        .where(
+          and(eq(notifications.status, 'pending'), lte(notifications.nextAttemptAt, new Date())),
+        )
         .orderBy(asc(notifications.nextAttemptAt))
         .limit(limit)
         .for('update', { of: notifications, skipLocked: true });
@@ -128,7 +130,9 @@ export class DrizzleNotificationService implements NotificationQueue {
       for (const { notification, email } of due) {
         try {
           if (!email) throw new Error('Recipient has no email address');
-          await this.provider.send(renderNotification(email, notification.type, notification.payload));
+          await this.provider.send(
+            renderNotification(email, notification.type, notification.payload),
+          );
           await tx
             .update(notifications)
             .set({ status: 'sent', sentAt: new Date(), lastError: null, updatedAt: new Date() })

@@ -112,7 +112,10 @@ export function kycRoutes({ auth, kyc, audit, notifications }: KycRouteDeps) {
       },
       {
         params: t.Object({ id: t.String({ format: 'uuid' }) }),
-        detail: { summary: 'Approve or reject a KYC submission (operator)', security: bearerSecurity },
+        detail: {
+          summary: 'Approve or reject a KYC submission (operator)',
+          security: bearerSecurity,
+        },
         response: {
           200: apiSuccessSchema(submissionSchema),
           404: apiErrorSchema,

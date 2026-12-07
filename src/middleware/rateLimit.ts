@@ -14,7 +14,11 @@ const EXEMPT_PATHS = new Set(['/health', '/ready']);
 const SWEEP_THRESHOLD = 10_000;
 
 /** Fixed-window, per-IP limiter kept in process memory. */
-export function rateLimit({ limitPerMinute = 120, trustProxy = false, now = Date.now }: RateLimitOptions = {}) {
+export function rateLimit({
+  limitPerMinute = 120,
+  trustProxy = false,
+  now = Date.now,
+}: RateLimitOptions = {}) {
   const windows = new Map<string, { count: number; start: number }>();
 
   return new Elysia({ name: 'rate-limit', seed: { limitPerMinute, trustProxy } }).onRequest(

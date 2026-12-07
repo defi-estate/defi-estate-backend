@@ -43,7 +43,9 @@ export const properties = pgTable(
     description: text('description').notNull().default(''),
     type: propertyType('type').notNull(),
     status: propertyStatus('status').notNull().default('draft'),
-    location: jsonb('location').$type<{ address: string; city: string; country: string }>().notNull(),
+    location: jsonb('location')
+      .$type<{ address: string; city: string; country: string }>()
+      .notNull(),
     valuationUsdCents: integer('valuation_usd_cents').notNull(),
     totalShares: integer('total_shares').notNull(),
     sharePriceUsdCents: integer('share_price_usd_cents').notNull(),
@@ -161,7 +163,9 @@ export const transactionStatus = pgEnum('transaction_status', TRANSACTION_STATUS
 
 export const transactions = pgTable('transactions', {
   id: uuid('id').primaryKey().defaultRandom(),
-  distributionId: uuid('distribution_id').references(() => distributions.id, { onDelete: 'cascade' }),
+  distributionId: uuid('distribution_id').references(() => distributions.id, {
+    onDelete: 'cascade',
+  }),
   propertyId: uuid('property_id')
     .notNull()
     .references(() => properties.id, { onDelete: 'cascade' }),
@@ -234,7 +238,9 @@ export const holderBalances = pgTable(
     balance: text('balance').notNull().default('0'),
     updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
   },
-  (table) => [uniqueIndex('holder_balances_property_holder_idx').on(table.propertyId, table.holder)],
+  (table) => [
+    uniqueIndex('holder_balances_property_holder_idx').on(table.propertyId, table.holder),
+  ],
 );
 
 export type HolderBalanceRow = typeof holderBalances.$inferSelect;
