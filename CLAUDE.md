@@ -18,4 +18,4 @@ The defi-estate REST API (Elysia on Bun, Drizzle on PostgreSQL). It holds the St
 
 ## Commit conventions
 
-Conventional Commits: `<type>(<scope>): <short lowercase summary>`. Scopes: `properties`, `db`, `shared`, `ci`, `docs`.
+Conventional Commits: `<type>(<scope>): <short lowercase summary>`. Scopes: `properties`, `auth`, `kyc`, `audit`, `distributions`, `workers`, `db`, `shared`, `ci`, `docs`.
