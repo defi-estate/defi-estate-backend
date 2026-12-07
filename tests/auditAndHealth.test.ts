@@ -41,7 +41,7 @@ describe('health', () => {
 
   it('skips the database check when there is none', async () => {
     const res = await ready();
-    expect((await res.json()).data.database).toBe('skipped');
+    expect(((await res.json()) as { data: { database: string } }).data.database).toBe('skipped');
   });
 
   it('returns 503 without leaking the driver error', async () => {

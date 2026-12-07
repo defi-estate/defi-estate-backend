@@ -183,7 +183,12 @@ describe('POST /properties/:id/images', () => {
         body: form,
       }),
     );
-    return { ctx, id, res, body: await res.json() };
+    return {
+      ctx,
+      id,
+      res, // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      body: (await res.json()) as any,
+    };
   }
 
   it('stores a PNG detected by its magic bytes and lists it on the property', async () => {

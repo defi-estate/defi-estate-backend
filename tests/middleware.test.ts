@@ -65,7 +65,7 @@ describe('rate limit', () => {
     const third = await app.handle(get('/x', headers));
     expect(third.status).toBe(429);
     expect(third.headers.get('retry-after')).not.toBeNull();
-    expect((await third.json()).error.code).toBe('RATE_LIMITED');
+    expect(((await third.json()) as { error: { code: string } }).error.code).toBe('RATE_LIMITED');
   });
 
   it('counts clients separately and resets after the window', async () => {
