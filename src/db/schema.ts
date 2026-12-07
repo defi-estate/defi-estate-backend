@@ -134,19 +134,24 @@ export type NewAuditEntryRow = typeof auditLog.$inferInsert;
 
 export const distributionStatus = pgEnum('distribution_status', DISTRIBUTION_STATUSES);
 
-export const distributions = pgTable('distributions', {
-  id: uuid('id').primaryKey().defaultRandom(),
-  propertyId: uuid('property_id')
-    .notNull()
-    .references(() => properties.id, { onDelete: 'cascade' }),
-  period: text('period').notNull(),
-  grossAmount: text('gross_amount').notNull(),
-  snapshotLedger: integer('snapshot_ledger').notNull(),
-  allocations: jsonb('allocations').$type<Record<string, string>>().notNull(),
-  txHashes: jsonb('tx_hashes').$type<string[]>().notNull().default([]),
-  status: distributionStatus('status').notNull().default('pending'),
-  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
-});
+export const distributions = pgTable(
+  'distributions',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    propertyId: uuid('property_id')
+      .notNull()
+      .references(() => properties.id, { onDelete: 'cascade' }),
+    period: text('period').notNull(),
+    grossAmount: text('gross_amount').notNull(),
+    snapshotLedger: integer('snapshot_ledger').notNull(),
+    allocations: jsonb('allocations').$type<Record<string, string>>().notNull(),
+    txHashes: jsonb('tx_hashes').$type<string[]>().notNull().default([]),
+    status: distributionStatus('status').notNull().default('pending'),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  // One distribution per property and period, so a retried request cannot pay holders twice.
+  (table) => [uniqueIndex('distributions_property_period_idx').on(table.propertyId, table.period)],
+);
 
 export type DistributionRow = typeof distributions.$inferSelect;
 export type NewDistributionRow = typeof distributions.$inferInsert;
@@ -179,20 +184,24 @@ export type NotificationStatus = (typeof NOTIFICATION_STATUSES)[number];
 
 export const notificationStatus = pgEnum('notification_status', NOTIFICATION_STATUSES);
 
-export const notifications = pgTable('notifications', {
-  id: uuid('id').primaryKey().defaultRandom(),
-  /** Recipient's Stellar public key; the email address is looked up in `users` at send time. */
-  recipient: text('recipient').notNull(),
-  type: text('type').notNull(),
-  payload: jsonb('payload').$type<Record<string, unknown>>().notNull(),
-  status: notificationStatus('status').notNull().default('pending'),
-  attempts: integer('attempts').notNull().default(0),
-  lastError: text('last_error'),
-  nextAttemptAt: timestamp('next_attempt_at', { withTimezone: true }).notNull().defaultNow(),
-  sentAt: timestamp('sent_at', { withTimezone: true }),
-  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
-  updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
-});
+export const notifications = pgTable(
+  'notifications',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    /** Recipient's Stellar public key; the email address is looked up in `users` at send time. */
+    recipient: text('recipient').notNull(),
+    type: text('type').notNull(),
+    payload: jsonb('payload').$type<Record<string, unknown>>().notNull(),
+    status: notificationStatus('status').notNull().default('pending'),
+    attempts: integer('attempts').notNull().default(0),
+    lastError: text('last_error'),
+    nextAttemptAt: timestamp('next_attempt_at', { withTimezone: true }).notNull().defaultNow(),
+    sentAt: timestamp('sent_at', { withTimezone: true }),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+    updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => [index('notifications_due_idx').on(table.status, table.nextAttemptAt)],
+);
 
 export type NotificationRow = typeof notifications.$inferSelect;
 export type NewNotificationRow = typeof notifications.$inferInsert;
