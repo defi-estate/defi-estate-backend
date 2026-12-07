@@ -110,7 +110,7 @@ export class EventIndexer {
     if (!this.stopped) return;
     this.stopped = false;
     this.stopping = false;
-    this.logger.info(`[eventIndexer] started (interval=${this.intervalMs}ms)`);
+    this.logger.info('[eventIndexer] started');
     this.schedule(0);
   }
 
