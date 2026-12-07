@@ -1,110 +1,73 @@
 import { Elysia, t } from 'elysia';
-import { sql } from 'drizzle-orm';
-import { db } from '../db';
+import { apiErrorSchema, apiSuccessSchema } from '../shared';
 
-const errorEnvelope = t.Object({
-  success: t.Literal(false),
-  error: t.Object({
-    code: t.String(),
-    message: t.String(),
-  }),
-});
+export interface HealthRouteDeps {
+  /** Checks the database; omit when running on in-memory repositories. */
+  pingDatabase?: () => Promise<void>;
+  /** Upper bound on the readiness probe, so a hung pool cannot hang the probe. */
+  timeoutMs?: number;
+}
 
-const healthResponse = t.Object({
-  success: t.Literal(true),
-  data: t.Object({
-    status: t.Literal('ok'),
-    timestamp: t.String(),
-  }),
-});
+const healthResponse = apiSuccessSchema(
+  t.Object({ status: t.Literal('ok'), timestamp: t.String() }),
+);
 
-const readyResponse = t.Object({
-  success: t.Literal(true),
-  data: t.Object({
+const readyResponse = apiSuccessSchema(
+  t.Object({
     status: t.Literal('ready'),
-    database: t.Union([t.Literal('ok'), t.Literal('skipped')]),
+    database: t.UnionEnum(['ok', 'skipped']),
     timestamp: t.String(),
   }),
-});
+);
 
-const unavailableResponse = t.Object({
-  success: t.Literal(false),
-  error: t.Object({
-    code: t.String(),
-    message: t.String(),
-  }),
-  data: t.Object({
-    status: t.Literal('unavailable'),
-    database: t.Literal('error'),
-    timestamp: t.String(),
-  }),
-});
+function withTimeout(promise: Promise<void>, ms: number): Promise<void> {
+  return Promise.race([
+    promise,
+    new Promise<void>((_, reject) =>
+      setTimeout(() => reject(new Error(`timed out after ${ms}ms`)), ms).unref?.(),
+    ),
+  ]);
+}
 
-export const healthRoutes = new Elysia()
-  .get(
-    '/health',
-    () => ({
-      success: true as const,
-      data: { status: 'ok' as const, timestamp: new Date().toISOString() },
-    }),
-    {
-      detail: { tags: ['Health'], summary: 'Liveness check' },
-      response: {
-        200: healthResponse,
-        400: errorEnvelope,
-        404: errorEnvelope,
+export function healthRoutes({ pingDatabase, timeoutMs = 2000 }: HealthRouteDeps = {}) {
+  return new Elysia({ detail: { tags: ['Health'] } })
+    .get(
+      '/health',
+      () => ({
+        success: true as const,
+        data: { status: 'ok' as const, timestamp: new Date().toISOString() },
+      }),
+      { detail: { summary: 'Liveness check' }, response: { 200: healthResponse } },
+    )
+    .get(
+      '/ready',
+      async ({ set }) => {
+        const timestamp = new Date().toISOString();
+        if (!pingDatabase) {
+          return {
+            success: true as const,
+            data: { status: 'ready' as const, database: 'skipped' as const, timestamp },
+          };
+        }
+        try {
+          await withTimeout(pingDatabase(), timeoutMs);
+          return {
+            success: true as const,
+            data: { status: 'ready' as const, database: 'ok' as const, timestamp },
+          };
+        } catch (error) {
+          console.error('Readiness check failed', error);
+          set.status = 503;
+          // Do not leak driver error text (hosts, users) to unauthenticated callers.
+          return {
+            success: false as const,
+            error: { code: 'DATABASE_UNAVAILABLE', message: 'Database is unreachable' },
+          };
+        }
       },
-    },
-  )
-  .get(
-    '/ready',
-    async ({ set }) => {
-      const timestamp = new Date().toISOString();
-
-      if (!process.env.DATABASE_URL) {
-        return {
-          success: true as const,
-          data: {
-            status: 'ready' as const,
-            database: 'skipped' as const,
-            timestamp,
-          },
-        };
-      }
-
-      try {
-        await db.execute(sql`SELECT 1`);
-        return {
-          success: true as const,
-          data: {
-            status: 'ready' as const,
-            database: 'ok' as const,
-            timestamp,
-          },
-        };
-      } catch (error) {
-        set.status = 503;
-        return {
-          success: false as const,
-          error: {
-            code: 'DATABASE_UNAVAILABLE',
-            message: error instanceof Error ? error.message : 'Database unreachable',
-          },
-          data: {
-            status: 'unavailable' as const,
-            database: 'error' as const,
-            timestamp,
-          },
-        };
-      }
-    },
-    {
-      detail: { tags: ['Health'], summary: 'Readiness check' },
-      response: {
-        200: readyResponse,
-        400: errorEnvelope,
-        404: errorEnvelope,
-        503: unavailableResponse,
+      {
+        detail: { summary: 'Readiness check' },
+        response: { 200: readyResponse, 503: apiErrorSchema },
       },
-    },
-  );
+    );
+}
