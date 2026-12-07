@@ -1,181 +1,124 @@
 import { Elysia, t } from 'elysia';
-import { eq, and } from 'drizzle-orm';
-import { kycSubmissions, auditLogs } from '../db/schema';
+import {
+  apiErrorSchema,
+  apiSuccessSchema,
+  kycListQuerySchema,
+  kycReviewSchema,
+  type ApiSuccess,
+  type KycSubmission,
+} from '../shared';
+import { HttpError } from '../lib/errors';
+import { authPlugin, bearerSecurity, requireRole } from '../middleware/auth';
+import type { AuthService } from '../services/AuthService';
 import type { AuditService } from '../services/AuditService';
+import type { NotificationQueue } from '../services/NotificationService';
+import type { KycRepository } from '../repositories/KycRepository';
 
-export type KycStatus = 'pending' | 'approved' | 'rejected';
+const ok = <T>(data: T): ApiSuccess<T> => ({ success: true, data });
 
-export interface KycSubmission {
-  id: string;
-  userId: string;
-  status: KycStatus;
-  reviewedBy: string | null;
-  reviewedAt: Date | null;
-  notes: string | null;
-  createdAt: Date;
-  updatedAt: Date;
-}
-
-export interface KycRepository {
-  createSubmission(input: { userId: string }): Promise<KycSubmission>;
-  findById(id: string): Promise<KycSubmission | null>;
-  listByStatus(status: KycStatus): Promise<KycSubmission[]>;
-  reviewSubmission(input: {
-    id: string;
-    status: 'approved' | 'rejected';
-    reviewedBy: string;
-    reviewedAt: Date;
-    notes: string | null;
-  }): Promise<KycSubmission | null>;
-}
-
-export interface KycUser {
-  id: string;
-  role: string;
-}
-
-export interface NotificationRepository {
-  create(input: {
-    userId: string;
-    type: 'kyc_approved' | 'kyc_rejected';
-    payload: Record<string, unknown>;
-  }): Promise<void>;
-}
-
-export interface KycRoutesDeps {
-  kycRepository: KycRepository;
-  auditService: AuditService;
-  notificationRepository: NotificationRepository;
-  getCurrentUser: (context: { request: Request }) => Promise<KycUser | null> | KycUser | null;
-}
-
-const statusSchema = t.Union([
-  t.Literal('pending'),
-  t.Literal('approved'),
-  t.Literal('rejected'),
-]);
-
-const reviewBodySchema = t.Object({
-  status: t.Union([t.Literal('approved'), t.Literal('rejected')]),
-  notes: t.Optional(t.Union([t.String({ maxLength: 2000 }), t.Null()])),
+const submissionSchema = t.Object({
+  id: t.String(),
+  userId: t.String(),
+  status: t.UnionEnum(['pending', 'approved', 'rejected']),
+  reviewedBy: t.Union([t.String(), t.Null()]),
+  reviewedAt: t.Union([t.String(), t.Null()]),
+  notes: t.Union([t.String(), t.Null()]),
+  createdAt: t.String(),
+  updatedAt: t.String(),
 });
 
-export function kycRoutes(deps: KycRoutesDeps) {
-  const { kycRepository, auditService, notificationRepository, getCurrentUser } = deps;
+const errors = { 400: apiErrorSchema, 401: apiErrorSchema, 403: apiErrorSchema };
 
-  return new Elysia({ prefix: '/kyc' })
+export interface KycRouteDeps {
+  auth: AuthService;
+  kyc: KycRepository;
+  audit?: AuditService;
+  notifications?: NotificationQueue;
+}
+
+export function kycRoutes({ auth, kyc, audit, notifications }: KycRouteDeps) {
+  return new Elysia({ prefix: '/kyc', detail: { tags: ['KYC'] } })
+    .use(authPlugin(auth))
     .post(
       '/',
-      async ({ request, body, set }) => {
-        const user = await getCurrentUser({ request });
-        if (!user) {
-          set.status = 401;
-          return { error: 'Unauthorized' };
+      async ({ user, set }): Promise<ApiSuccess<KycSubmission>> => {
+        const investor = requireRole(user, 'investor');
+        const latest = await kyc.latestForUser(investor.publicKey);
+        if (latest?.status === 'pending' || latest?.status === 'approved') {
+          throw new HttpError(
+            409,
+            'KYC_ALREADY_SUBMITTED',
+            `A ${latest.status} KYC submission already exists`,
+          );
         }
-        if (user.role !== 'investor') {
-          set.status = 403;
-          return { error: 'Forbidden' };
-        }
-
-        const submission = await kycRepository.createSubmission({ userId: user.id });
         set.status = 201;
-        return submission;
+        return ok(await kyc.create(investor.publicKey));
       },
       {
-        body: t.Optional(t.Object({})),
+        detail: { summary: 'Submit KYC for review (investor)', security: bearerSecurity },
+        response: { 201: apiSuccessSchema(submissionSchema), 409: apiErrorSchema, ...errors },
+      },
+    )
+    .get(
+      '/me',
+      async ({ user }): Promise<ApiSuccess<KycSubmission | null>> => {
+        const investor = requireRole(user, 'investor');
+        return ok(await kyc.latestForUser(investor.publicKey));
+      },
+      {
+        detail: { summary: 'Latest KYC submission of the caller', security: bearerSecurity },
+        response: { 200: apiSuccessSchema(t.Union([submissionSchema, t.Null()])), ...errors },
       },
     )
     .get(
       '/',
-      async ({ request, query, set }) => {
-        const user = await getCurrentUser({ request });
-        if (!user) {
-          set.status = 401;
-          return { error: 'Unauthorized' };
-        }
-        if (user.role !== 'operator') {
-          set.status = 403;
-          return { error: 'Forbidden' };
-        }
-
-        const status = (query.status ?? 'pending') as KycStatus;
-        if (status !== 'pending' && status !== 'approved' && status !== 'rejected') {
-          set.status = 400;
-          return { error: 'Invalid status' };
-        }
-
-        return kycRepository.listByStatus(status);
+      async ({ user, query }): Promise<ApiSuccess<KycSubmission[]>> => {
+        requireRole(user, 'operator');
+        const { status } = kycListQuerySchema.parse(query);
+        return ok(await kyc.listByStatus(status));
       },
       {
-        query: t.Object({
-          status: t.Optional(statusSchema),
-        }),
+        detail: { summary: 'List KYC submissions by status (operator)', security: bearerSecurity },
+        response: { 200: apiSuccessSchema(t.Array(submissionSchema)), ...errors },
       },
     )
     .post(
       '/:id/review',
-      async ({ request, params, body, set }) => {
-        const user = await getCurrentUser({ request });
-        if (!user) {
-          set.status = 401;
-          return { error: 'Unauthorized' };
-        }
-        if (user.role !== 'operator') {
-          set.status = 403;
-          return { error: 'Forbidden' };
-        }
+      async ({ user, params, body }): Promise<ApiSuccess<KycSubmission>> => {
+        const operator = requireRole(user, 'operator');
+        const input = kycReviewSchema.parse(body);
+        const existing = await kyc.findById(params.id);
+        if (!existing) throw new HttpError(404, 'KYC_NOT_FOUND', 'KYC submission not found');
 
-        const existing = await kycRepository.findById(params.id);
-        if (!existing) {
-          set.status = 404;
-          return { error: 'Submission not found' };
-        }
-
-        const reviewedAt = new Date();
-        const notes = body.notes ?? null;
-
-        const updated = await kycRepository.reviewSubmission({
-          id: params.id,
-          status: body.status,
-          reviewedBy: user.id,
-          reviewedAt,
-          notes,
-        });
-
+        const updated = await kyc.review(params.id, { ...input, reviewedBy: operator.publicKey });
         if (!updated) {
-          set.status = 404;
-          return { error: 'Submission not found' };
+          throw new HttpError(409, 'KYC_ALREADY_REVIEWED', 'KYC submission was already reviewed');
         }
 
-        await auditService.log({
-          actor: user.id,
+        await audit?.log({
+          actor: operator.publicKey,
           action: 'kyc.review',
           entityType: 'kyc_submission',
           entityId: updated.id,
           before: existing,
           after: updated,
         });
-
-        await notificationRepository.create({
-          userId: updated.userId,
-          type: body.status === 'approved' ? 'kyc_approved' : 'kyc_rejected',
-          payload: {
-            submissionId: updated.id,
-            decision: body.status,
-            notes,
-            reviewedAt: reviewedAt.toISOString(),
-          },
+        await notifications?.enqueue({
+          recipient: updated.userId,
+          type: 'kyc_decision',
+          payload: { submissionId: updated.id, decision: updated.status, notes: updated.notes },
         });
-
-        return updated;
+        return ok(updated);
       },
       {
-        params: t.Object({
-          id: t.String({ minLength: 1 }),
-        }),
-        body: reviewBodySchema,
+        params: t.Object({ id: t.String({ format: 'uuid' }) }),
+        detail: { summary: 'Approve or reject a KYC submission (operator)', security: bearerSecurity },
+        response: {
+          200: apiSuccessSchema(submissionSchema),
+          404: apiErrorSchema,
+          409: apiErrorSchema,
+          ...errors,
+        },
       },
     );
 }
-
-export default kycRoutes;
