@@ -10,7 +10,14 @@ import {
   uniqueIndex,
   uuid,
 } from 'drizzle-orm/pg-core';
-import { KYC_STATUSES, PROPERTY_STATUSES, PROPERTY_TYPES } from '../shared';
+import {
+  DISTRIBUTION_STATUSES,
+  KYC_STATUSES,
+  PROPERTY_STATUSES,
+  PROPERTY_TYPES,
+  TRANSACTION_KINDS,
+  TRANSACTION_STATUSES,
+} from '../shared';
 
 export const propertyStatus = pgEnum('property_status', PROPERTY_STATUSES);
 export const propertyType = pgEnum('property_type', PROPERTY_TYPES);
@@ -118,9 +125,6 @@ export type KycSubmissionRow = typeof kycSubmissions.$inferSelect;
 export type AuditEntryRow = typeof auditLog.$inferSelect;
 export type NewAuditEntryRow = typeof auditLog.$inferInsert;
 
-export const DISTRIBUTION_STATUSES = ['pending', 'submitted', 'completed', 'failed'] as const;
-export type DistributionStatus = (typeof DISTRIBUTION_STATUSES)[number];
-
 export const distributionStatus = pgEnum('distribution_status', DISTRIBUTION_STATUSES);
 
 export const distributions = pgTable('distributions', {
@@ -140,15 +144,17 @@ export const distributions = pgTable('distributions', {
 export type DistributionRow = typeof distributions.$inferSelect;
 export type NewDistributionRow = typeof distributions.$inferInsert;
 
-export const TRANSACTION_STATUSES = ['pending', 'submitted', 'confirmed', 'failed'] as const;
-export type TransactionStatus = (typeof TRANSACTION_STATUSES)[number];
-
+export const transactionKind = pgEnum('transaction_kind', TRANSACTION_KINDS);
 export const transactionStatus = pgEnum('transaction_status', TRANSACTION_STATUSES);
 
 export const transactions = pgTable('transactions', {
   id: uuid('id').primaryKey().defaultRandom(),
   distributionId: uuid('distribution_id').references(() => distributions.id, { onDelete: 'cascade' }),
-  propertyId: uuid('property_id').references(() => properties.id, { onDelete: 'cascade' }),
+  propertyId: uuid('property_id')
+    .notNull()
+    .references(() => properties.id, { onDelete: 'cascade' }),
+  kind: transactionKind('kind').notNull(),
+  walletAddress: text('wallet_address'),
   txHash: text('tx_hash'),
   status: transactionStatus('status').notNull().default('pending'),
   batchIndex: integer('batch_index'),
@@ -222,6 +228,8 @@ export const indexerCursors = pgTable('indexer_cursors', {
   id: uuid('id').primaryKey().defaultRandom(),
   contractId: text('contract_id').notNull().unique(),
   lastLedger: integer('last_ledger').notNull().default(0),
+  /** Soroban RPC paging token of the last processed event, so a restart resumes mid-ledger. */
+  lastPagingToken: text('last_paging_token'),
   createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
   updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
 });
