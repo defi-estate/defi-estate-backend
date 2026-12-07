@@ -35,22 +35,29 @@ export const users = pgTable('users', {
 
 export const kycStatus = pgEnum('kyc_status', KYC_STATUSES);
 
-export const properties = pgTable('properties', {
-  id: uuid('id').primaryKey().defaultRandom(),
-  name: text('name').notNull(),
-  description: text('description').notNull().default(''),
-  type: propertyType('type').notNull(),
-  status: propertyStatus('status').notNull().default('draft'),
-  location: jsonb('location').$type<{ address: string; city: string; country: string }>().notNull(),
-  valuationUsdCents: integer('valuation_usd_cents').notNull(),
-  totalShares: integer('total_shares').notNull(),
-  sharePriceUsdCents: integer('share_price_usd_cents').notNull(),
-  expectedYieldBps: integer('expected_yield_bps').notNull(),
-  tokenContractId: text('token_contract_id'),
-  imageUrl: text('image_url'),
-  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
-  updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
-});
+export const properties = pgTable(
+  'properties',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    name: text('name').notNull(),
+    description: text('description').notNull().default(''),
+    type: propertyType('type').notNull(),
+    status: propertyStatus('status').notNull().default('draft'),
+    location: jsonb('location').$type<{ address: string; city: string; country: string }>().notNull(),
+    valuationUsdCents: integer('valuation_usd_cents').notNull(),
+    totalShares: integer('total_shares').notNull(),
+    sharePriceUsdCents: integer('share_price_usd_cents').notNull(),
+    expectedYieldBps: integer('expected_yield_bps').notNull(),
+    tokenContractId: text('token_contract_id'),
+    imageUrl: text('image_url'),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+    updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => [
+    index('properties_status_idx').on(table.status),
+    index('properties_created_at_idx').on(table.createdAt),
+  ],
+);
 
 /** KYC submissions are keyed by the investor's Stellar public key, the identity the API authenticates. */
 export const kycSubmissions = pgTable(
