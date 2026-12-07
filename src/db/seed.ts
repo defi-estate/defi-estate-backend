@@ -1,138 +1,87 @@
-import { eq } from "drizzle-orm";
-import { drizzle } from "drizzle-orm/bun-sqlite";
-import { Database } from "bun:sqlite";
+import { eq } from 'drizzle-orm';
+import { createDatabase } from './index';
+import { properties } from './schema';
+import {
+  computeSharePriceUsdCents,
+  createPropertySchema,
+  type CreatePropertyInput,
+} from '../shared';
 
-import { createPropertySchema } from "../schemas/property";
-import { properties } from "./schema";
-
-const DATABASE_URL = process.env.DATABASE_URL ?? "sqlite.db";
-
-const demoProperties = [
+/** Demo listings for local development. Run with `bun run db:seed`; safe to re-run. */
+const demoProperties: CreatePropertyInput[] = [
   {
-    name: "Sunny Loft in Lisbon",
-    city: "Lisbon",
-    type: "apartment",
-    status: "available",
-    price: 320000,
-    bedrooms: 2,
-    bathrooms: 1,
-    area: 78,
+    name: 'Lekki Garden Apartments',
+    description: 'Twelve two-bedroom units close to the Lekki-Epe expressway.',
+    type: 'residential',
+    location: { address: '12 Admiralty Way', city: 'Lagos', country: 'NG' },
+    valuationUsdCents: 50_000_000,
+    totalShares: 10_000,
+    expectedYieldBps: 750,
+    imageUrl: null,
   },
   {
-    name: "Riverside Family House",
-    city: "Porto",
-    type: "house",
-    status: "available",
-    price: 540000,
-    bedrooms: 4,
-    bathrooms: 3,
-    area: 210,
+    name: 'Westlands Office Suites',
+    description: 'Grade B office floor leased to three tenants on five-year terms.',
+    type: 'commercial',
+    location: { address: '4 Waiyaki Way', city: 'Nairobi', country: 'KE' },
+    valuationUsdCents: 120_000_000,
+    totalShares: 24_000,
+    expectedYieldBps: 910,
+    imageUrl: null,
   },
   {
-    name: "Modern Studio in Berlin",
-    city: "Berlin",
-    type: "studio",
-    status: "reserved",
-    price: 185000,
-    bedrooms: 1,
-    bathrooms: 1,
-    area: 42,
+    name: 'Osu Mixed-Use Block',
+    description: 'Ground-floor retail with eight apartments above.',
+    type: 'mixed_use',
+    location: { address: '21 Oxford Street', city: 'Accra', country: 'GH' },
+    valuationUsdCents: 85_000_000,
+    totalShares: 17_000,
+    expectedYieldBps: 820,
+    imageUrl: null,
   },
   {
-    name: "Historic Townhouse in Prague",
-    city: "Prague",
-    type: "townhouse",
-    status: "available",
-    price: 610000,
-    bedrooms: 3,
-    bathrooms: 2,
-    area: 165,
-  },
-  {
-    name: "Seaside Villa in Barcelona",
-    city: "Barcelona",
-    type: "villa",
-    status: "sold",
-    price: 1250000,
-    bedrooms: 5,
-    bathrooms: 4,
-    area: 340,
-  },
-  {
-    name: "Cozy Apartment in Vienna",
-    city: "Vienna",
-    type: "apartment",
-    status: "available",
-    price: 275000,
-    bedrooms: 2,
-    bathrooms: 1,
-    area: 65,
-  },
-  {
-    name: "Penthouse in Amsterdam",
-    city: "Amsterdam",
-    type: "penthouse",
-    status: "reserved",
-    price: 980000,
-    bedrooms: 3,
-    bathrooms: 2,
-    area: 145,
-  },
-  {
-    name: "Country Cottage near Dublin",
-    city: "Dublin",
-    type: "cottage",
-    status: "available",
-    price: 410000,
-    bedrooms: 3,
-    bathrooms: 2,
-    area: 130,
+    name: 'Kigali Hillside Plot',
+    description: 'Serviced residential land with approved subdivision plans.',
+    type: 'land',
+    location: { address: 'KG 9 Avenue', city: 'Kigali', country: 'RW' },
+    valuationUsdCents: 30_000_000,
+    totalShares: 6_000,
+    expectedYieldBps: 0,
+    imageUrl: null,
   },
 ];
 
-async function seed() {
-  const sqlite = new Database(DATABASE_URL);
-  const db = drizzle(sqlite);
-
+async function seed(): Promise<void> {
+  const url = process.env.DATABASE_URL;
+  if (!url) throw new Error('DATABASE_URL must be set to seed the database');
+  const connection = createDatabase(url);
   let inserted = 0;
-  let skipped = 0;
-
   try {
     for (const candidate of demoProperties) {
-      const parsed = createPropertySchema.safeParse(candidate);
-
-      if (!parsed.success) {
-        console.error(
-          `Invalid demo property "${candidate.name}":`,
-          parsed.error.flatten(),
-        );
-        continue;
-      }
-
-      const existing = await db
+      const input = createPropertySchema.parse(candidate);
+      const [existing] = await connection.db
         .select({ id: properties.id })
         .from(properties)
-        .where(eq(properties.name, parsed.data.name))
+        .where(eq(properties.name, input.name))
         .limit(1);
-
-      if (existing.length > 0) {
-        console.log(`Skipped (already exists): ${parsed.data.name}`);
-        skipped += 1;
+      if (existing) {
+        console.info(`Skipped (already exists): ${input.name}`);
         continue;
       }
-
-      await db.insert(properties).values(parsed.data);
-      console.log(`Inserted: ${parsed.data.name}`);
+      await connection.db.insert(properties).values({
+        ...input,
+        sharePriceUsdCents: computeSharePriceUsdCents(input.valuationUsdCents, input.totalShares),
+      });
+      console.info(`Inserted: ${input.name}`);
       inserted += 1;
     }
-
-    console.log(`\nSeed complete: ${inserted} inserted, ${skipped} skipped.`);
+    console.info(`Seed complete: ${inserted} inserted.`);
   } finally {
-    sqlite.close();
+    await connection.close();
   }
 }
 
 seed().catch((error) => {
-  console.error("Seed failed:", error);
+  console.error('Seed failed:', error);
   process.exit(1);
 });

@@ -1,8 +1,8 @@
-import { and, asc, count, desc, eq, gte, type SQL } from 'drizzle-orm';
+import { and, asc, count, desc, eq, gte, sql, type SQL } from 'drizzle-orm';
 import {
   allowedTransitions,
   computeSharePriceUsdCents,
-  HttpError,
+  toPage,
   type CreatePropertyInput,
   type Paginated,
   type Property,
@@ -10,6 +10,7 @@ import {
   type PropertyQueryInput,
   type UpdatePropertyInput,
 } from '../shared';
+import { HttpError } from '../lib/errors';
 import type { Database } from '../db';
 import { properties, propertyImages, type PropertyRow } from '../db/schema';
 
@@ -54,9 +55,7 @@ function assertValidTransition(
   }
 }
 
-function compareBySort(
-  sort: PropertyQueryInput['sort'],
-): (a: Property, b: Property) => number {
+function compareBySort(sort: PropertyQueryInput['sort']): (a: Property, b: Property) => number {
   if (sort === 'yield_desc') {
     return (a, b) => b.expectedYieldBps - a.expectedYieldBps;
   }
@@ -64,8 +63,10 @@ function compareBySort(
 }
 
 function matchesQuery(property: Property, query: PropertyQueryInput): boolean {
-  if (query.city && property.city !== query.city) return false;
-  if (query.country && property.country !== query.country) return false;
+  if (query.city && property.location.city.toLowerCase() !== query.city.toLowerCase()) return false;
+  if (query.country && property.location.country.toUpperCase() !== query.country.toUpperCase()) {
+    return false;
+  }
   if (query.type && property.type !== query.type) return false;
   if (query.status && property.status !== query.status) return false;
   if (query.minYield !== undefined && property.expectedYieldBps < query.minYield) return false;
@@ -103,8 +104,15 @@ export class DrizzlePropertyRepository implements PropertyRepository {
   async list(query: PropertyQueryInput): Promise<Paginated<Property>> {
     const { page, pageSize, sort } = query;
     const conditions: SQL[] = [];
-    if (query.city) conditions.push(eq(properties.city, query.city));
-    if (query.country) conditions.push(eq(properties.country, query.country));
+    // city and country live inside the `location` jsonb column.
+    if (query.city) {
+      conditions.push(sql`lower(${properties.location}->>'city') = ${query.city.toLowerCase()}`);
+    }
+    if (query.country) {
+      conditions.push(
+        sql`upper(${properties.location}->>'country') = ${query.country.toUpperCase()}`,
+      );
+    }
     if (query.type) conditions.push(eq(properties.type, query.type));
     if (query.status) conditions.push(eq(properties.status, query.status));
     if (query.minYield !== undefined) {
@@ -125,7 +133,7 @@ export class DrizzlePropertyRepository implements PropertyRepository {
         .offset((page - 1) * pageSize),
       this.db.select({ total: count() }).from(properties).where(where),
     ]);
-    return { items: rows.map(toProperty), page, pageSize, total: totals[0]?.total ?? 0 };
+    return toPage(rows.map(toProperty), page, pageSize, totals[0]?.total ?? 0);
   }
 
   async get(id: string): Promise<Property | null> {
@@ -180,7 +188,7 @@ export class InMemoryPropertyRepository implements PropertyRepository {
       .filter((property) => matchesQuery(property, query))
       .sort(compareBySort(sort));
     const start = (page - 1) * pageSize;
-    return { items: all.slice(start, start + pageSize), page, pageSize, total: all.length };
+    return toPage(all.slice(start, start + pageSize), page, pageSize, all.length);
   }
 
   async get(id: string): Promise<Property | null> {

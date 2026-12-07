@@ -1,366 +1,222 @@
-import { SorobanRpc, xdr, scValToNative } from '@stellar/stellar-sdk';
-import { db } from '../db/client';
-import { contractEvents, holderBalances, properties, indexerCursors } from '../db/schema';
-import { eq, and, sql } from 'drizzle-orm';
+import { rpc, scValToNative, type xdr } from '@stellar/stellar-sdk';
+import { and, eq, isNotNull } from 'drizzle-orm';
+import type { Database } from '../db';
+import { contractEvents, indexerCursors, properties } from '../db/schema';
+import { DrizzleHolderBalanceRepository } from '../repositories/HolderBalanceRepository';
 
-const POLL_INTERVAL_MS = Number(process.env.EVENT_INDEXER_POLL_INTERVAL_MS ?? 5000);
-const BATCH_LIMIT = Number(process.env.EVENT_INDEXER_BATCH_LIMIT ?? 100);
+/** ~24h of ledgers at 5s each: how far back a contract with no cursor starts. */
+const INITIAL_LOOKBACK_LEDGERS = 17_280;
+const PAGE_LIMIT = 100;
 
-export interface ContractEventRecord {
-  id: string;
-  ledger: number;
-  contractId: string;
-  type: string;
-  topic: string[];
-  value: unknown;
-  txHash: string;
-  pagingToken: string;
+export interface TokenEvent {
+  name: string;
+  from?: string;
+  to?: string;
+  amount?: bigint;
 }
 
-interface IndexerCursor {
-  contractId: string;
-  lastLedger: number;
-  lastPagingToken: string | null;
+export interface BalanceChange {
+  holder: string;
+  delta: bigint;
 }
 
-let running = false;
-let stopRequested = false;
-let timer: NodeJS.Timeout | null = null;
-
-function getRpcServer(): SorobanRpc.Server {
-  const url = process.env.SOROBAN_RPC_URL;
-  if (!url) {
-    throw new Error('SOROBAN_RPC_URL is not configured');
-  }
-  return new SorobanRpc.Server(url, { allowHttp: url.startsWith('http://') });
-}
-
-/**
- * Decode a base64 XDR ScVal into a native JS value, returning the raw string on failure.
- */
-function decodeScVal(base64: string): unknown {
+function native(value: xdr.ScVal | undefined): unknown {
+  if (!value) return undefined;
   try {
-    const scVal = xdr.ScVal.fromXDR(base64, 'base64');
-    return scValToNative(scVal);
+    return scValToNative(value);
   } catch {
-    return base64;
+    return undefined;
   }
 }
 
-/**
- * Normalize a raw Soroban RPC event into our storage record.
- */
-function normalizeEvent(raw: SorobanRpc.Api.EventResponse): ContractEventRecord {
-  const topics = (raw.topic ?? []).map((t) => {
-    const decoded = decodeScVal(t);
-    return typeof decoded === 'string' ? decoded : JSON.stringify(decoded);
-  });
-
-  return {
-    id: raw.id,
-    ledger: raw.ledger,
-    contractId: raw.contractId?.toString() ?? '',
-    type: raw.type ?? 'contract',
-    topic: topics,
-    value: decodeScVal(raw.value),
-    txHash: raw.txHash ?? '',
-    pagingToken: raw.pagingToken ?? raw.id,
-  };
-}
-
-/**
- * Extract the event name (first topic symbol) from a normalized event.
- */
-function eventName(event: ContractEventRecord): string {
-  return (event.topic[0] ?? '').toLowerCase();
-}
-
-/**
- * Extract an address-like string from a native value.
- */
-function asAddress(value: unknown): string | null {
-  if (typeof value === 'string') return value;
-  if (value && typeof value === 'object') {
-    const obj = value as Record<string, unknown>;
-    if (typeof obj.address === 'string') return obj.address;
-    if (typeof obj.account === 'string') return obj.account;
-  }
-  return null;
-}
-
-/**
- * Extract an amount-like bigint from a native value.
- */
-function asAmount(value: unknown): bigint | null {
+function asAmount(value: unknown): bigint | undefined {
   if (typeof value === 'bigint') return value;
-  if (typeof value === 'number' && Number.isFinite(value)) return BigInt(Math.trunc(value));
-  if (typeof value === 'string' && /^-?\d+$/.test(value)) return BigInt(value);
-  if (value && typeof value === 'object') {
-    const obj = value as Record<string, unknown>;
-    if (obj.amount !== undefined) return asAmount(obj.amount);
+  if (typeof value === 'number' && Number.isInteger(value)) return BigInt(value);
+  if (value && typeof value === 'object' && 'amount' in value) {
+    return asAmount((value as { amount: unknown }).amount);
   }
-  return null;
+  return undefined;
+}
+
+const asString = (value: unknown) => (typeof value === 'string' ? value : undefined);
+
+/**
+ * Decodes a property-token event. Token events are `#[contractevent]`
+ * structs: topics are `[name, ...#[topic] fields]` and data is a map of the
+ * remaining fields, e.g. `["transfer", from, to]` with `{ amount }`.
+ */
+export function decodeTokenEvent(
+  event: Pick<rpc.Api.EventResponse, 'topic' | 'value'>,
+): TokenEvent {
+  const [name, ...rest] = event.topic.map(native);
+  const amount = asAmount(native(event.value));
+  switch (name) {
+    case 'mint':
+      return { name, to: asString(rest[0]), amount };
+    case 'burn':
+      return { name, from: asString(rest[0]), amount };
+    case 'transfer':
+      return { name, from: asString(rest[0]), to: asString(rest[1]), amount };
+    default:
+      return { name: typeof name === 'string' ? name : 'unknown' };
+  }
+}
+
+export function balanceChanges(event: TokenEvent): BalanceChange[] {
+  if (event.amount === undefined || event.amount <= 0n) return [];
+  const changes: BalanceChange[] = [];
+  if (event.from) changes.push({ holder: event.from, delta: -event.amount });
+  if (event.to) changes.push({ holder: event.to, delta: event.amount });
+  return changes;
+}
+
+export type EventRpcClient = Pick<rpc.Server, 'getEvents' | 'getLatestLedger'>;
+
+export interface EventIndexerOptions {
+  db: Database;
+  rpcUrl?: string;
+  rpcClient?: EventRpcClient;
+  intervalMs?: number;
+  logger?: Pick<Console, 'info' | 'error'>;
 }
 
 /**
- * Apply a single event to holder_balances within an existing transaction.
+ * Polls Soroban RPC for property-token events, stores each event once and
+ * keeps holder_balances in step. Each page is applied in one transaction
+ * together with its cursor, so restarts neither skip nor double-count events.
  */
-async function applyHolderBalance(
-  tx: typeof db,
-  propertyId: string,
-  event: ContractEventRecord,
-): Promise<void> {
-  const name = eventName(event);
-  const value = event.value as Record<string, unknown> | null;
+export class EventIndexer {
+  private readonly db: Database;
+  private readonly rpc: EventRpcClient;
+  private readonly intervalMs: number;
+  private readonly logger: Pick<Console, 'info' | 'error'>;
+  private timer: ReturnType<typeof setTimeout> | null = null;
+  private stopped = true;
+  /** Set by stop() so an in-flight pass ends after its current contract. */
+  private stopping = false;
+  private inFlight: Promise<void> | null = null;
 
-  let from: string | null = null;
-  let to: string | null = null;
-  let amount: bigint | null = null;
-
-  if (name === 'mint') {
-    // topics: [mint, to]; value: amount
-    to = asAddress(event.topic[1]) ?? asAddress(value);
-    amount = asAmount(value);
-  } else if (name === 'burn') {
-    // topics: [burn, from]; value: amount
-    from = asAddress(event.topic[1]) ?? asAddress(value);
-    amount = asAmount(value);
-  } else if (name === 'transfer') {
-    // topics: [transfer, from, to]; value: amount
-    from = asAddress(event.topic[1]);
-    to = asAddress(event.topic[2]);
-    amount = asAmount(value);
-  } else {
-    return;
+  constructor(options: EventIndexerOptions) {
+    if (!options.rpcClient && !options.rpcUrl) throw new Error('rpcUrl or rpcClient is required');
+    this.db = options.db;
+    this.rpc =
+      options.rpcClient ??
+      new rpc.Server(options.rpcUrl!, { allowHttp: options.rpcUrl!.startsWith('http://') });
+    this.intervalMs = options.intervalMs ?? 15_000;
+    this.logger = options.logger ?? console;
   }
 
-  if (amount === null) return;
-
-  if (from) {
-    await adjustBalance(tx, propertyId, from, -amount);
-  }
-  if (to) {
-    await adjustBalance(tx, propertyId, to, amount);
-  }
-}
-
-async function adjustBalance(
-  tx: typeof db,
-  propertyId: string,
-  holder: string,
-  delta: bigint,
-): Promise<void> {
-  const existing = await tx
-    .select()
-    .from(holderBalances)
-    .where(and(eq(holderBalances.propertyId, propertyId), eq(holderBalances.holder, holder)))
-    .limit(1);
-
-  if (existing.length === 0) {
-    const initial = delta < 0n ? 0n : delta;
-    await tx.insert(holderBalances).values({
-      propertyId,
-      holder,
-      balance: initial.toString(),
-      updatedAt: new Date(),
-    });
-    return;
+  start(): void {
+    if (!this.stopped) return;
+    this.stopped = false;
+    this.stopping = false;
+    this.logger.info('[eventIndexer] started');
+    this.schedule(0);
   }
 
-  const current = BigInt(existing[0].balance ?? '0');
-  const next = current + delta;
-  await tx
-    .update(holderBalances)
-    .set({ balance: (next < 0n ? 0n : next).toString(), updatedAt: new Date() })
-    .where(and(eq(holderBalances.propertyId, propertyId), eq(holderBalances.holder, holder)));
-}
-
-/**
- * Load the persisted cursor for a contract, if any.
- */
-async function loadCursor(contractId: string): Promise<IndexerCursor | null> {
-  const rows = await db
-    .select()
-    .from(indexerCursors)
-    .where(eq(indexerCursors.contractId, contractId))
-    .limit(1);
-
-  if (rows.length === 0) return null;
-  return {
-    contractId: rows[0].contractId,
-    lastLedger: rows[0].lastLedger,
-    lastPagingToken: rows[0].lastPagingToken ?? null,
-  };
-}
-
-/**
- * Persist the cursor for a contract.
- */
-async function saveCursor(cursor: IndexerCursor): Promise<void> {
-  await db
-    .insert(indexerCursors)
-    .values({
-      contractId: cursor.contractId,
-      lastLedger: cursor.lastLedger,
-      lastPagingToken: cursor.lastPagingToken,
-      updatedAt: new Date(),
-    })
-    .onConflictDoUpdate({
-      target: indexerCursors.contractId,
-      set: {
-        lastLedger: cursor.lastLedger,
-        lastPagingToken: cursor.lastPagingToken,
-        updatedAt: new Date(),
-      },
-    });
-}
-
-/**
- * Poll and process events for a single contract.
- */
-async function indexContract(
-  server: SorobanRpc.Server,
-  propertyId: string,
-  contractId: string,
-): Promise<void> {
-  const cursor = await loadCursor(contractId);
-  const startLedger = cursor ? cursor.lastLedger + 1 : 1;
-
-  let pagingToken: string | undefined = undefined;
-  let highestLedger = cursor?.lastLedger ?? 0;
-
-  // Loop through pages until exhausted.
-  // eslint-disable-next-line no-constant-condition
-  while (true) {
-    const response = await server.getEvents({
-      startLedger: pagingToken ? undefined : startLedger,
-      filters: [{ type: 'contract', contractIds: [contractId] }],
-      limit: BATCH_LIMIT,
-      cursor: pagingToken,
-    });
-
-    const events = (response.events ?? []).map(normalizeEvent);
-    if (events.length === 0) break;
-
-    await db.transaction(async (tx) => {
-      for (const event of events) {
-        // Dedupe by event id.
-        const existing = await tx
-          .select({ id: contractEvents.id })
-          .from(contractEvents)
-          .where(eq(contractEvents.eventId, event.id))
-          .limit(1);
-
-        if (existing.length > 0) {
-          continue;
-        }
-
-        await tx.insert(contractEvents).values({
-          eventId: event.id,
-          propertyId,
-          contractId: event.contractId || contractId,
-          ledger: event.ledger,
-          type: event.type,
-          topic: event.topic,
-          value: event.value as unknown as Record<string, unknown>,
-          txHash: event.txHash,
-          pagingToken: event.pagingToken,
-          createdAt: new Date(),
-        });
-
-        await applyHolderBalance(tx, propertyId, event);
-
-        if (event.ledger > highestLedger) {
-          highestLedger = event.ledger;
-        }
-      }
-    });
-
-    const lastEvent = events[events.length - 1];
-    pagingToken = lastEvent.pagingToken;
-
-    // Persist cursor after each batch so restarts resume without duplication.
-    await saveCursor({
-      contractId,
-      lastLedger: highestLedger,
-      lastPagingToken: pagingToken ?? null,
-    });
-
-    if (events.length < BATCH_LIMIT) break;
+  async stop(): Promise<void> {
+    this.stopped = true;
+    this.stopping = true;
+    if (this.timer) clearTimeout(this.timer);
+    this.timer = null;
+    await this.inFlight?.catch(() => undefined);
+    this.logger.info('[eventIndexer] stopped');
   }
-}
 
-/**
- * Run one full indexing pass over all tokenized properties.
- */
-export async function runIndexerPass(): Promise<void> {
-  const server = getRpcServer();
+  /** One pass over every tokenized property. A failing contract does not stop the others. */
+  async runOnce(): Promise<void> {
+    const tokenized = await this.db
+      .select({ id: properties.id, contractId: properties.tokenContractId })
+      .from(properties)
+      .where(and(eq(properties.status, 'tokenized'), isNotNull(properties.tokenContractId)));
 
-  const rows = await db
-    .select({
-      id: properties.id,
-      tokenContractId: properties.tokenContractId,
-      distributorContractId: properties.distributorContractId,
-    })
-    .from(properties)
-    .where(eq(properties.tokenized, true));
-
-  for (const row of rows) {
-    if (stopRequested) break;
-
-    const contracts: string[] = [];
-    if (row.tokenContractId) contracts.push(row.tokenContractId);
-    if (row.distributorContractId) contracts.push(row.distributorContractId);
-
-    for (const contractId of contracts) {
-      if (stopRequested) break;
+    for (const { id, contractId } of tokenized) {
+      if (this.stopping) break;
       try {
-        await indexContract(server, row.id, contractId);
-      } catch (err) {
-        // Log and continue; a single contract failure should not halt the pass.
-        console.error(`[eventIndexer] failed to index contract ${contractId}:`, err);
+        await this.indexContract(id, contractId!);
+      } catch (error) {
+        this.logger.error(`[eventIndexer] failed to index ${contractId}`, error);
       }
     }
   }
-}
 
-/**
- * Start the background event indexer worker.
- */
-export function startEventIndexer(): void {
-  if (running) return;
-  running = true;
-  stopRequested = false;
-
-  const tick = async () => {
-    if (stopRequested) return;
-    try {
-      await runIndexerPass();
-    } catch (err) {
-      console.error('[eventIndexer] pass failed:', err);
-    }
-    if (!stopRequested) {
-      timer = setTimeout(tick, POLL_INTERVAL_MS);
-    }
-  };
-
-  timer = setTimeout(tick, 0);
-  console.log('[eventIndexer] started');
-}
-
-/**
- * Stop the background event indexer worker.
- */
-export async function stopEventIndexer(): Promise<void> {
-  stopRequested = true;
-  if (timer) {
-    clearTimeout(timer);
-    timer = null;
+  private schedule(delayMs: number): void {
+    if (this.stopped) return;
+    this.timer = setTimeout(() => {
+      this.inFlight = this.runOnce()
+        .catch((error) => this.logger.error('[eventIndexer] pass failed', error))
+        .finally(() => {
+          this.inFlight = null;
+          this.schedule(this.intervalMs);
+        });
+    }, delayMs);
+    this.timer.unref?.();
   }
-  running = false;
-  console.log('[eventIndexer] stopped');
-}
 
-export function isEventIndexerRunning(): boolean {
-  return running;
+  private async indexContract(propertyId: string, contractId: string): Promise<void> {
+    const [cursor] = await this.db
+      .select()
+      .from(indexerCursors)
+      .where(eq(indexerCursors.contractId, contractId));
+
+    let pagingToken = cursor?.lastPagingToken ?? undefined;
+    let startLedger: number | undefined;
+    if (!pagingToken) {
+      const latest = await this.rpc.getLatestLedger();
+      startLedger = Math.max(
+        1,
+        cursor?.lastLedger ? cursor.lastLedger + 1 : latest.sequence - INITIAL_LOOKBACK_LEDGERS,
+      );
+    }
+
+    for (;;) {
+      const filters: rpc.Api.EventFilter[] = [{ type: 'contract', contractIds: [contractId] }];
+      const page = await this.rpc.getEvents(
+        pagingToken
+          ? { filters, cursor: pagingToken, limit: PAGE_LIMIT }
+          : { filters, startLedger, limit: PAGE_LIMIT },
+      );
+
+      const nextToken = page.cursor || page.events.at(-1)?.pagingToken;
+      await this.db.transaction(async (tx) => {
+        const holders = new DrizzleHolderBalanceRepository(tx);
+        let lastLedger = cursor?.lastLedger ?? 0;
+        for (const event of page.events) {
+          const decoded = decodeTokenEvent(event);
+          const inserted = await tx
+            .insert(contractEvents)
+            .values({
+              propertyId,
+              contractId,
+              eventId: event.id,
+              ledger: event.ledger,
+              type: decoded.name,
+              payload: {
+                txHash: event.txHash,
+                from: decoded.from ?? null,
+                to: decoded.to ?? null,
+                amount: decoded.amount?.toString() ?? null,
+              },
+            })
+            .onConflictDoNothing({ target: contractEvents.eventId })
+            .returning({ id: contractEvents.id });
+          // Only a newly stored event moves balances; a replayed one is skipped.
+          if (inserted.length > 0) {
+            for (const change of balanceChanges(decoded)) {
+              await holders.adjust(propertyId, change.holder, change.delta);
+            }
+          }
+          lastLedger = Math.max(lastLedger, event.ledger);
+        }
+        const position = { lastLedger, lastPagingToken: nextToken ?? null, updatedAt: new Date() };
+        await tx
+          .insert(indexerCursors)
+          .values({ contractId, ...position })
+          .onConflictDoUpdate({ target: indexerCursors.contractId, set: position });
+      });
+
+      if (page.events.length < PAGE_LIMIT || !nextToken) return;
+      pagingToken = nextToken;
+    }
+  }
 }

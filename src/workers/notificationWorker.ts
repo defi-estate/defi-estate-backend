@@ -1,4 +1,7 @@
-import { NotificationService } from '../services/NotificationService';
+/** Anything that can drain the notification outbox, e.g. DrizzleNotificationOutbox. */
+export interface NotificationOutbox {
+  processPending(limit: number): Promise<number>;
+}
 
 export interface NotificationWorkerOptions {
   /** How often to poll the outbox, in milliseconds. Defaults to 5000. */
@@ -10,7 +13,7 @@ export interface NotificationWorkerOptions {
 }
 
 export class NotificationWorker {
-  private readonly service: NotificationService;
+  private readonly service: NotificationOutbox;
   private readonly intervalMs: number;
   private readonly batchSize: number;
   private readonly logger: Pick<Console, 'info' | 'warn' | 'error'>;
@@ -20,7 +23,7 @@ export class NotificationWorker {
   private stopped = true;
   private inFlight: Promise<void> | null = null;
 
-  constructor(service: NotificationService, options: NotificationWorkerOptions = {}) {
+  constructor(service: NotificationOutbox, options: NotificationWorkerOptions = {}) {
     this.service = service;
     this.intervalMs = options.intervalMs ?? 5000;
     this.batchSize = options.batchSize ?? 50;
@@ -90,9 +93,7 @@ export class NotificationWorker {
       void this.tick();
     }, delayMs);
     // Do not keep the process alive solely for the poll timer.
-    if (typeof this.timer === 'object' && this.timer !== null && 'unref' in this.timer) {
-      (this.timer as { unref: () => void }).unref();
-    }
+    this.timer.unref?.();
   }
 
   private async tick(): Promise<void> {
@@ -114,14 +115,4 @@ export class NotificationWorker {
       }
     }
   }
-}
-
-/**
- * Convenience factory used by the app bootstrap.
- */
-export function createNotificationWorker(
-  service: NotificationService,
-  options?: NotificationWorkerOptions,
-): NotificationWorker {
-  return new NotificationWorker(service, options);
 }

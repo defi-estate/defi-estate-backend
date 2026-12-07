@@ -1,48 +1,46 @@
-import { randomUUID } from 'crypto';
-import type { NextFunction, Request, Response } from 'express';
+import { Elysia } from 'elysia';
 
 const REQUEST_ID_HEADER = 'x-request-id';
+const REQUEST_ID_PATTERN = /^[\w.-]{1,128}$/;
 
-/**
- * Middleware that ensures every request has an `x-request-id`, echoes it back
- * on the response, and logs a single structured JSON line once the response
- * has been sent.
- *
- * Only method, path, status and duration are logged. Request bodies, headers
- * (which may contain secrets) and any admin secret are never logged.
- */
-export function requestLogger(req: Request, res: Response, next: NextFunction): void {
-  const incoming = req.headers[REQUEST_ID_HEADER];
-  const requestId =
-    typeof incoming === 'string' && incoming.trim().length > 0
-      ? incoming.trim()
-      : randomUUID();
-
-  // Expose the id to downstream handlers and echo it back to the client.
-  res.locals.requestId = requestId;
-  res.setHeader(REQUEST_ID_HEADER, requestId);
-
-  const start = process.hrtime.bigint();
-
-  res.on('finish', () => {
-    const durationMs = Number(process.hrtime.bigint() - start) / 1e6;
-
-    const entry = {
-      level: 'info',
-      msg: 'request',
-      requestId,
-      method: req.method,
-      path: req.originalUrl ?? req.url,
-      status: res.statusCode,
-      durationMs: Math.round(durationMs * 1000) / 1000,
-    };
-
-    // Single JSON line; no bodies, headers or secrets included.
-    // eslint-disable-next-line no-console
-    console.log(JSON.stringify(entry));
-  });
-
-  next();
+export interface RequestLogEntry {
+  level: 'info';
+  msg: 'request';
+  requestId: string;
+  method: string;
+  path: string;
+  status: number;
+  durationMs: number;
 }
 
-export default requestLogger;
+/**
+ * Gives every request an x-request-id (reusing a well-formed incoming one),
+ * echoes it on the response, and writes one JSON line per request. Only
+ * method, path, status and duration are logged: never bodies, headers,
+ * query strings or secrets.
+ */
+export function requestLogger(write: (entry: RequestLogEntry) => void = defaultWrite) {
+  return new Elysia({ name: 'request-logger' })
+    .derive({ as: 'global' }, ({ request, set }) => {
+      const incoming = request.headers.get(REQUEST_ID_HEADER)?.trim();
+      const requestId =
+        incoming && REQUEST_ID_PATTERN.test(incoming) ? incoming : crypto.randomUUID();
+      set.headers[REQUEST_ID_HEADER] = requestId;
+      return { requestId, requestStartedAt: performance.now() };
+    })
+    .onAfterResponse({ as: 'global' }, ({ request, set, requestId, requestStartedAt }) => {
+      write({
+        level: 'info',
+        msg: 'request',
+        requestId: requestId ?? 'unknown',
+        method: request.method,
+        path: new URL(request.url).pathname,
+        status: typeof set.status === 'number' ? set.status : 200,
+        durationMs: Math.round((performance.now() - (requestStartedAt ?? 0)) * 1000) / 1000,
+      });
+    });
+}
+
+function defaultWrite(entry: RequestLogEntry): void {
+  console.info(JSON.stringify(entry));
+}

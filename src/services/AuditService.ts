@@ -1,16 +1,7 @@
-import { db } from '../db/client';
-import type { Paginated } from '../shared/types/api';
-
-export interface AuditLogRow {
-  id: string;
-  actor: string;
-  action: string;
-  entityType: string;
-  entityId: string;
-  before: unknown;
-  after: unknown;
-  createdAt: Date;
-}
+import { and, count, desc, eq, type SQL } from 'drizzle-orm';
+import type { Database } from '../db';
+import { auditLog } from '../db/schema';
+import { toPage, type AuditEntry, type AuditQueryInput, type Paginated } from '../shared';
 
 export interface AuditLogInput {
   actor: string;
@@ -21,117 +12,79 @@ export interface AuditLogInput {
   after?: unknown;
 }
 
-export interface AuditLogQuery {
-  entityType?: string;
-  entityId?: string;
-  page: number;
-  pageSize: number;
-}
-
 export interface AuditService {
   log(input: AuditLogInput): Promise<void>;
-  list(query: AuditLogQuery): Promise<Paginated<AuditLogRow>>;
+  list(query: AuditQueryInput): Promise<Paginated<AuditEntry>>;
 }
 
-export class DbAuditService implements AuditService {
-  async log(input: AuditLogInput): Promise<void> {
-    await db('audit_log').insert({
-      actor: input.actor,
-      action: input.action,
-      entity_type: input.entityType,
-      entity_id: input.entityId,
-      before: input.before === undefined ? null : JSON.stringify(input.before),
-      after: input.after === undefined ? null : JSON.stringify(input.after),
-      created_at: new Date(),
-    });
-  }
-
-  async list(query: AuditLogQuery): Promise<Paginated<AuditLogRow>> {
-    const page = Math.max(1, Math.floor(query.page) || 1);
-    const pageSize = Math.max(1, Math.floor(query.pageSize) || 20);
-
-    const base = db('audit_log');
-    if (query.entityType !== undefined) {
-      base.where('entity_type', query.entityType);
-    }
-    if (query.entityId !== undefined) {
-      base.where('entity_id', query.entityId);
-    }
-
-    const countRow = await base.clone().count<{ count: string }[]>({ count: '*' });
-    const total = Number(countRow[0]?.count ?? 0);
-
-    const rows = await base
-      .clone()
-      .orderBy('created_at', 'desc')
-      .limit(pageSize)
-      .offset((page - 1) * pageSize);
-
-    const items: AuditLogRow[] = rows.map((row: any) => ({
-      id: String(row.id),
-      actor: row.actor,
-      action: row.action,
-      entityType: row.entity_type,
-      entityId: row.entity_id,
-      before: parseJson(row.before),
-      after: parseJson(row.after),
-      createdAt: row.created_at instanceof Date ? row.created_at : new Date(row.created_at),
-    }));
-
-    return { items, page, pageSize, total };
-  }
+/** Round-trip through JSON so stored snapshots never hold Dates, bigints or class instances. */
+function snapshot(value: unknown): unknown {
+  if (value === undefined) return null;
+  return JSON.parse(
+    JSON.stringify(value, (_key, v: unknown) => (typeof v === 'bigint' ? v.toString() : v)),
+  );
 }
 
-export class InMemoryAuditService implements AuditService {
-  private entries: AuditLogRow[] = [];
-  private nextId = 1;
+export class DrizzleAuditService implements AuditService {
+  constructor(private readonly db: Database) {}
 
   async log(input: AuditLogInput): Promise<void> {
-    this.entries.push({
-      id: String(this.nextId++),
+    await this.db.insert(auditLog).values({
       actor: input.actor,
       action: input.action,
       entityType: input.entityType,
       entityId: input.entityId,
-      before: input.before,
-      after: input.after,
-      createdAt: new Date(),
+      before: snapshot(input.before),
+      after: snapshot(input.after),
     });
   }
 
-  async list(query: AuditLogQuery): Promise<Paginated<AuditLogRow>> {
-    const page = Math.max(1, Math.floor(query.page) || 1);
-    const pageSize = Math.max(1, Math.floor(query.pageSize) || 20);
+  async list(query: AuditQueryInput): Promise<Paginated<AuditEntry>> {
+    const { page, pageSize } = query;
+    const conditions: SQL[] = [];
+    if (query.entityType) conditions.push(eq(auditLog.entityType, query.entityType));
+    if (query.entityId) conditions.push(eq(auditLog.entityId, query.entityId));
+    const where = conditions.length ? and(...conditions) : undefined;
 
+    const [rows, totals] = await Promise.all([
+      this.db
+        .select()
+        .from(auditLog)
+        .where(where)
+        .orderBy(desc(auditLog.createdAt))
+        .limit(pageSize)
+        .offset((page - 1) * pageSize),
+      this.db.select({ total: count() }).from(auditLog).where(where),
+    ]);
+
+    const items = rows.map((row) => ({ ...row, createdAt: row.createdAt.toISOString() }));
+    return toPage(items, page, pageSize, totals[0]?.total ?? 0);
+  }
+}
+
+export class InMemoryAuditService implements AuditService {
+  private entries: AuditEntry[] = [];
+
+  async log(input: AuditLogInput): Promise<void> {
+    this.entries.push({
+      id: crypto.randomUUID(),
+      actor: input.actor,
+      action: input.action,
+      entityType: input.entityType,
+      entityId: input.entityId,
+      before: snapshot(input.before),
+      after: snapshot(input.after),
+      createdAt: new Date().toISOString(),
+    });
+  }
+
+  async list(query: AuditQueryInput): Promise<Paginated<AuditEntry>> {
+    const { page, pageSize } = query;
     const filtered = this.entries
-      .filter((entry) => query.entityType === undefined || entry.entityType === query.entityType)
-      .filter((entry) => query.entityId === undefined || entry.entityId === query.entityId)
-      .sort((a, b) => b.createdAt.getTime() - a.createdAt.getTime());
-
-    const total = filtered.length;
-    const items = filtered.slice((page - 1) * pageSize, page * pageSize);
-
-    return { items, page, pageSize, total };
-  }
-
-  reset(): void {
-    this.entries = [];
-    this.nextId = 1;
+      .filter((entry) => !query.entityType || entry.entityType === query.entityType)
+      .filter((entry) => !query.entityId || entry.entityId === query.entityId)
+      .reverse();
+    const start = (page - 1) * pageSize;
+    return toPage(filtered.slice(start, start + pageSize), page, pageSize, filtered.length);
   }
 }
-
-function parseJson(value: unknown): unknown {
-  if (value === null || value === undefined) {
-    return null;
-  }
-  if (typeof value === 'string') {
-    try {
-      return JSON.parse(value);
-    } catch {
-      return value;
-    }
-  }
-  return value;
-}
-
-export const auditService: AuditService = new DbAuditService();

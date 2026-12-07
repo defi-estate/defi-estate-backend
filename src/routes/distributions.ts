@@ -1,68 +1,110 @@
-import { Router, Request, Response, NextFunction } from 'express';
-import { z } from 'zod';
-import { DistributionService } from '../services/DistributionService';
-import { AuditService } from '../services/AuditService';
-import { requireOperator } from '../middleware/auth';
-import { validate } from '../middleware/validate';
-import { NotFoundError } from '../errors';
+import { Elysia, t } from 'elysia';
+import {
+  apiErrorSchema,
+  apiSuccessSchema,
+  createDistributionSchema,
+  type ApiSuccess,
+  type Distribution,
+} from '../shared';
+import { HttpError } from '../lib/errors';
+import { authPlugin, bearerSecurity, requireRole } from '../middleware/auth';
+import type { AuthService } from '../services/AuthService';
+import type { AuditService } from '../services/AuditService';
+import type { DistributionService } from '../services/DistributionService';
+import type { PropertyRepository } from '../repositories/PropertyRepository';
 
-const router = Router();
-
-const createDistributionSchema = z.object({
-  body: z.object({
-    grossAmount: z
-      .union([z.string(), z.number()])
-      .transform((val) => BigInt(val))
-      .refine((val) => val > 0n, { message: 'grossAmount must be positive' }),
-    snapshotLedger: z
-      .union([z.string(), z.number()])
-      .transform((val) => Number(val))
-      .refine((val) => Number.isInteger(val) && val >= 0, {
-        message: 'snapshotLedger must be a non-negative integer',
-      }),
-    period: z.string().min(1).optional(),
-  }),
+const distributionSchema = t.Object({
+  id: t.String(),
+  propertyId: t.String(),
+  period: t.String(),
+  grossAmount: t.String(),
+  snapshotLedger: t.Number(),
+  allocations: t.Record(t.String(), t.String()),
+  txHashes: t.Array(t.String()),
+  status: t.UnionEnum(['pending', 'submitted', 'completed', 'failed']),
+  createdAt: t.String(),
 });
 
-type CreateDistributionBody = z.infer<typeof createDistributionSchema>['body'];
+const errors = {
+  400: apiErrorSchema,
+  401: apiErrorSchema,
+  403: apiErrorSchema,
+  404: apiErrorSchema,
+};
 
-router.post(
-  '/properties/:id/distributions',
-  requireOperator,
-  validate(createDistributionSchema),
-  async (req: Request, res: Response, next: NextFunction) => {
-    try {
-      const propertyId = req.params.id;
-      const { grossAmount, snapshotLedger, period } = req.body as CreateDistributionBody;
+export interface DistributionRouteDeps {
+  auth: AuthService;
+  properties: PropertyRepository;
+  distributions: DistributionService;
+  audit?: AuditService;
+}
 
-      const property = await DistributionService.getProperty(propertyId);
-      if (!property) {
-        throw new NotFoundError(`Property ${propertyId} not found`);
-      }
-
-      const distribution = await DistributionService.computeAndSubmit({
-        propertyId,
-        grossAmount,
-        snapshotLedger,
-        period,
-      });
-
-      await AuditService.log({
-        actor: req.operator!.address,
-        action: 'distribution.create',
-        entityType: 'distribution',
-        entityId: distribution.id,
-        after: distribution,
-      });
-
-      res.status(201).json({
-        success: true,
-        data: distribution,
-      });
-    } catch (err) {
-      next(err);
+export function distributionRoutes({
+  auth,
+  properties,
+  distributions,
+  audit,
+}: DistributionRouteDeps) {
+  const loadTokenized = async (id: string) => {
+    const property = await properties.get(id);
+    if (!property) throw new HttpError(404, 'PROPERTY_NOT_FOUND', 'Property not found');
+    if (property.status !== 'tokenized') {
+      throw new HttpError(409, 'PROPERTY_NOT_TOKENIZED', 'Property is not tokenized');
     }
-  },
-);
+    return property;
+  };
 
-export default router;
+  return new Elysia({
+    prefix: '/properties/:id/distributions',
+    detail: { tags: ['Distributions'] },
+  })
+    .use(authPlugin(auth))
+    .get(
+      '/',
+      async ({ params, user }): Promise<ApiSuccess<Distribution[]>> => {
+        requireRole(user, 'operator');
+        const property = await properties.get(params.id);
+        if (!property) throw new HttpError(404, 'PROPERTY_NOT_FOUND', 'Property not found');
+        return { success: true, data: await distributions.list(property.id) };
+      },
+      {
+        params: t.Object({ id: t.String({ format: 'uuid' }) }),
+        detail: {
+          summary: 'List distributions of a property (operator)',
+          security: bearerSecurity,
+        },
+        response: { 200: apiSuccessSchema(t.Array(distributionSchema)), ...errors },
+      },
+    )
+    .post(
+      '/',
+      async ({ params, body, user, set }): Promise<ApiSuccess<Distribution>> => {
+        const operator = requireRole(user, 'operator');
+        const input = createDistributionSchema.parse(body);
+        const property = await loadTokenized(params.id);
+        const distribution = await distributions.create(property.id, input);
+        await audit?.log({
+          actor: operator.publicKey,
+          action: 'distribution.create',
+          entityType: 'distribution',
+          entityId: distribution.id,
+          after: distribution,
+        });
+        set.status = 201;
+        return { success: true, data: distribution };
+      },
+      {
+        params: t.Object({ id: t.String({ format: 'uuid' }) }),
+        detail: {
+          summary: 'Distribute a period of rental yield to holders (operator)',
+          security: bearerSecurity,
+        },
+        response: {
+          201: apiSuccessSchema(distributionSchema),
+          409: apiErrorSchema,
+          502: apiErrorSchema,
+          ...errors,
+        },
+      },
+    );
+}

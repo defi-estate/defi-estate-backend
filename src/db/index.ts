@@ -1,3 +1,4 @@
+import { sql } from 'drizzle-orm';
 import { drizzle } from 'drizzle-orm/postgres-js';
 import postgres from 'postgres';
 import * as schema from './schema';
@@ -7,6 +8,8 @@ export type Database = ReturnType<typeof drizzle<typeof schema>>;
 export interface DatabaseConnection {
   db: Database;
   client: ReturnType<typeof postgres>;
+  /** Round-trips a trivial query; rejects when the database is unreachable. */
+  ping: () => Promise<void>;
   close: () => Promise<void>;
 }
 
@@ -21,12 +24,11 @@ export function createDatabase(url: string): DatabaseConnection {
   return {
     db,
     client,
+    ping: async () => {
+      await db.execute(sql`select 1`);
+    },
     close: async () => {
       await client.end({ timeout: 5 });
     },
   };
-}
-
-export async function closeDatabase(connection: DatabaseConnection): Promise<void> {
-  await connection.close();
 }

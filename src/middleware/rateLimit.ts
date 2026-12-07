@@ -1,86 +1,62 @@
-import { Request, Response, NextFunction } from 'express';
+import { Elysia } from 'elysia';
+import type { ApiError } from '../shared';
 
-interface RateLimitEntry {
-  count: number;
-  windowStart: number;
+export interface RateLimitOptions {
+  limitPerMinute?: number;
+  /** Honour X-Forwarded-For. Enable only behind a proxy that overwrites it. */
+  trustProxy?: boolean;
+  now?: () => number;
 }
 
-const WINDOW_MS = 60 * 1000;
+const WINDOW_MS = 60_000;
+const EXEMPT_PATHS = new Set(['/health', '/ready']);
+/** Above this many tracked clients, expired windows are swept on the next request. */
+const SWEEP_THRESHOLD = 10_000;
 
-const DEFAULT_LIMIT = 60;
+/** Fixed-window, per-IP limiter kept in process memory. */
+export function rateLimit({
+  limitPerMinute = 120,
+  trustProxy = false,
+  now = Date.now,
+}: RateLimitOptions = {}) {
+  const windows = new Map<string, { count: number; start: number }>();
 
-function parseLimit(): number {
-  const raw = process.env.RATE_LIMIT_PER_MINUTE;
-  if (raw === undefined || raw === '') {
-    return DEFAULT_LIMIT;
-  }
-  const parsed = Number.parseInt(raw, 10);
-  if (!Number.isFinite(parsed) || parsed <= 0) {
-    return DEFAULT_LIMIT;
-  }
-  return parsed;
+  return new Elysia({ name: 'rate-limit', seed: { limitPerMinute, trustProxy } }).onRequest(
+    ({ request, server, set }): ApiError | undefined => {
+      if (EXEMPT_PATHS.has(new URL(request.url).pathname)) return;
+
+      const forwarded = trustProxy
+        ? request.headers.get('x-forwarded-for')?.split(',')[0]?.trim()
+        : undefined;
+      const client = forwarded || server?.requestIP(request)?.address || 'unknown';
+      const at = now();
+
+      if (windows.size > SWEEP_THRESHOLD) {
+        for (const [key, entry] of windows) {
+          if (at - entry.start >= WINDOW_MS) windows.delete(key);
+        }
+      }
+
+      let entry = windows.get(client);
+      if (!entry || at - entry.start >= WINDOW_MS) {
+        entry = { count: 0, start: at };
+        windows.set(client, entry);
+      }
+      entry.count += 1;
+
+      const resetSeconds = Math.max(0, Math.ceil((entry.start + WINDOW_MS - at) / 1000));
+      set.headers['x-ratelimit-limit'] = String(limitPerMinute);
+      set.headers['x-ratelimit-remaining'] = String(Math.max(0, limitPerMinute - entry.count));
+      set.headers['x-ratelimit-reset'] = String(resetSeconds);
+
+      if (entry.count > limitPerMinute) {
+        set.status = 429;
+        set.headers['retry-after'] = String(resetSeconds);
+        return {
+          success: false,
+          error: { code: 'RATE_LIMITED', message: 'Too many requests, please try again later' },
+        };
+      }
+    },
+  );
 }
-
-const store = new Map<string, RateLimitEntry>();
-
-function getClientIp(req: Request): string {
-  const forwarded = req.headers['x-forwarded-for'];
-  if (typeof forwarded === 'string' && forwarded.length > 0) {
-    const first = forwarded.split(',')[0].trim();
-    if (first.length > 0) {
-      return first;
-    }
-  }
-  return req.ip || req.socket.remoteAddress || 'unknown';
-}
-
-function isExempt(req: Request): boolean {
-  const path = req.path || req.url || '';
-  return path === '/health' || path.startsWith('/health/');
-}
-
-export function rateLimit(req: Request, res: Response, next: NextFunction): void {
-  if (isExempt(req)) {
-    next();
-    return;
-  }
-
-  const limit = parseLimit();
-  const now = Date.now();
-  const key = getClientIp(req);
-
-  let entry = store.get(key);
-  if (!entry || now - entry.windowStart >= WINDOW_MS) {
-    entry = { count: 0, windowStart: now };
-    store.set(key, entry);
-  }
-
-  entry.count += 1;
-
-  const remaining = Math.max(0, limit - entry.count);
-  const resetSeconds = Math.max(0, Math.ceil((entry.windowStart + WINDOW_MS - now) / 1000));
-
-  res.setHeader('X-RateLimit-Limit', String(limit));
-  res.setHeader('X-RateLimit-Remaining', String(remaining));
-  res.setHeader('X-RateLimit-Reset', String(resetSeconds));
-
-  if (entry.count > limit) {
-    res.setHeader('Retry-After', String(resetSeconds));
-    res.status(429).json({
-      success: false,
-      error: {
-        code: 'RATE_LIMITED',
-        message: 'Too many requests, please try again later.',
-      },
-    });
-    return;
-  }
-
-  next();
-}
-
-export function resetRateLimitStore(): void {
-  store.clear();
-}
-
-export default rateLimit;

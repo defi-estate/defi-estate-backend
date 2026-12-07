@@ -1,89 +1,58 @@
-import { Router, Request, Response, NextFunction } from 'express';
-import { z } from 'zod';
-import { requireRole } from '../middleware/auth';
+import { Elysia, t } from 'elysia';
+import {
+  apiErrorSchema,
+  apiSuccessSchema,
+  auditQuerySchema,
+  type ApiSuccess,
+  type AuditEntry,
+  type Paginated,
+} from '../shared';
+import { authPlugin, bearerSecurity, requireRole } from '../middleware/auth';
+import type { AuthService } from '../services/AuthService';
 import type { AuditService } from '../services/AuditService';
-import type { AuditLogRow } from '../db/schema';
 
-export interface Paginated<T> {
-  items: T[];
-  page: number;
-  pageSize: number;
-  total: number;
-  totalPages: number;
-}
-
-export interface AuditRoutesDeps {
-  auditService: AuditService;
-}
-
-const listQuerySchema = z.object({
-  entityType: z.string().min(1).optional(),
-  entityId: z.string().uuid().optional(),
-  page: z
-    .preprocess(
-      (val) => (typeof val === 'string' && val.trim() !== '' ? Number(val) : val),
-      z.number().int().min(1),
-    )
-    .optional()
-    .default(1),
-  pageSize: z
-    .preprocess(
-      (val) => (typeof val === 'string' && val.trim() !== '' ? Number(val) : val),
-      z.number().int().min(1).max(100),
-    )
-    .optional()
-    .default(20),
+const auditEntrySchema = t.Object({
+  id: t.String(),
+  actor: t.String(),
+  action: t.String(),
+  entityType: t.String(),
+  entityId: t.String(),
+  before: t.Unknown(),
+  after: t.Unknown(),
+  createdAt: t.String(),
 });
 
-export function auditRoutes(deps: AuditRoutesDeps): Router {
-  const { auditService } = deps;
-  const router = Router();
+const listResponse = apiSuccessSchema(
+  t.Object({
+    items: t.Array(auditEntrySchema),
+    page: t.Number(),
+    pageSize: t.Number(),
+    total: t.Number(),
+    totalPages: t.Number(),
+  }),
+);
 
-  router.get(
-    '/',
-    requireRole('operator'),
-    async (req: Request, res: Response, next: NextFunction): Promise<void> => {
-      try {
-        const parsed = listQuerySchema.safeParse(req.query);
-        if (!parsed.success) {
-          res.status(400).json({
-            success: false,
-            error: {
-              code: 'VALIDATION_ERROR',
-              message: 'Invalid query parameters',
-              details: parsed.error.flatten(),
-            },
-          });
-          return;
-        }
-
-        const { entityType, entityId, page, pageSize } = parsed.data;
-
-        const result = await auditService.list({
-          entityType,
-          entityId,
-          page,
-          pageSize,
-        });
-
-        const data: Paginated<AuditLogRow> = {
-          items: result.items,
-          page,
-          pageSize,
-          total: result.total,
-          totalPages: pageSize > 0 ? Math.ceil(result.total / pageSize) : 0,
-        };
-
-        res.status(200).json({ success: true, data });
-      } catch (err) {
-        next(err);
-      }
-    },
-  );
-
-  // Audit rows are immutable via the API: no POST/PATCH/PUT/DELETE routes are exposed.
-
-  return router;
+export interface AuditRouteDeps {
+  auth: AuthService;
+  audit: AuditService;
 }
 
-export default auditRoutes;
+/** Read-only: audit rows are immutable through the API. */
+export function auditRoutes({ auth, audit }: AuditRouteDeps) {
+  return new Elysia({ prefix: '/audit', detail: { tags: ['Audit'] } }).use(authPlugin(auth)).get(
+    '/',
+    async ({ query, user }): Promise<ApiSuccess<Paginated<AuditEntry>>> => {
+      requireRole(user, 'operator');
+      return { success: true, data: await audit.list(auditQuerySchema.parse(query)) };
+    },
+    {
+      detail: { summary: 'List audit entries (operator only)', security: bearerSecurity },
+      response: {
+        200: listResponse,
+        400: apiErrorSchema,
+        401: apiErrorSchema,
+        403: apiErrorSchema,
+      },
+    },
+  );
+}
