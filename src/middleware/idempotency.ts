@@ -93,70 +93,75 @@ export function idempotency({
   const inFlight = new Set<string>();
   const pending = new WeakMap<Request, IdempotencyRecord>();
 
-  return new Elysia({ name: 'idempotency', seed: store })
-    .onBeforeHandle({ as: 'global' }, async ({ request, body, set }) => {
-      if (!store || request.method !== 'POST') return;
-      const key = request.headers.get(HEADER);
-      if (!key) return;
-      if (!KEY_PATTERN.test(key)) {
-        set.status = 400;
-        return fail('INVALID_IDEMPOTENCY_KEY', 'Idempotency-Key must be 1-255 URL-safe characters');
-      }
-
-      const route = new URL(request.url).pathname;
-      const requestHash = hashBody(body);
-      const existing = await store.get(key, route);
-      if (existing && existing.expiresAt > now()) {
-        if (existing.requestHash !== requestHash) {
-          set.status = 422;
+  return (
+    new Elysia({ name: 'idempotency', seed: store })
+      .onBeforeHandle({ as: 'global' }, async ({ request, body, set }) => {
+        if (!store || request.method !== 'POST') return;
+        const key = request.headers.get(HEADER);
+        if (!key) return;
+        if (!KEY_PATTERN.test(key)) {
+          set.status = 400;
           return fail(
-            'IDEMPOTENCY_KEY_REUSED',
-            'This Idempotency-Key was used with a different body',
+            'INVALID_IDEMPOTENCY_KEY',
+            'Idempotency-Key must be 1-255 URL-safe characters',
           );
         }
-        set.status = existing.statusCode;
-        set.headers['idempotent-replayed'] = 'true';
-        return existing.response;
-      }
 
-      const lock = `${route}\n${key}`;
-      if (inFlight.has(lock)) {
-        set.status = 409;
-        return fail(
-          'IDEMPOTENCY_IN_PROGRESS',
-          'A request with this Idempotency-Key is in progress',
-        );
-      }
-      inFlight.add(lock);
-      pending.set(request, {
-        key,
-        route,
-        requestHash,
-        statusCode: 0,
-        response: null,
-        expiresAt: new Date(now().getTime() + ttlMs),
-      });
-    })
-    .onAfterHandle({ as: 'global' }, async ({ request, set, responseValue }) => {
-      const record = pending.get(request);
-      if (!record || !store) return;
-      try {
-        const status = typeof set.status === 'number' ? set.status : 200;
-        if (status >= 200 && status < 300) {
-          await store.put({ ...record, statusCode: status, response: responseValue });
+        const route = new URL(request.url).pathname;
+        const requestHash = hashBody(body);
+        const existing = await store.get(key, route);
+        if (existing && existing.expiresAt > now()) {
+          if (existing.requestHash !== requestHash) {
+            set.status = 422;
+            return fail(
+              'IDEMPOTENCY_KEY_REUSED',
+              'This Idempotency-Key was used with a different body',
+            );
+          }
+          set.status = existing.statusCode;
+          set.headers['idempotent-replayed'] = 'true';
+          return existing.response;
         }
-      } finally {
+
+        const lock = `${route}\n${key}`;
+        if (inFlight.has(lock)) {
+          set.status = 409;
+          return fail(
+            'IDEMPOTENCY_IN_PROGRESS',
+            'A request with this Idempotency-Key is in progress',
+          );
+        }
+        inFlight.add(lock);
+        pending.set(request, {
+          key,
+          route,
+          requestHash,
+          statusCode: 0,
+          response: null,
+          expiresAt: new Date(now().getTime() + ttlMs),
+        });
+      })
+      .onAfterHandle({ as: 'global' }, async ({ request, set, responseValue }) => {
+        const record = pending.get(request);
+        if (!record || !store) return;
+        try {
+          const status = typeof set.status === 'number' ? set.status : 200;
+          if (status >= 200 && status < 300) {
+            await store.put({ ...record, statusCode: status, response: responseValue });
+          }
+        } finally {
+          release(request);
+        }
+      })
+      // A thrown error skips onAfterHandle; free the key so the client can retry.
+      // Register this plugin before the error handler, which ends the onError chain.
+      .onError({ as: 'global' }, ({ request }) => {
         release(request);
-      }
-    })
-    // A thrown error skips onAfterHandle; free the key so the client can retry.
-    // Register this plugin before the error handler, which ends the onError chain.
-    .onError({ as: 'global' }, ({ request }) => {
-      release(request);
-    })
-    .onAfterResponse({ as: 'global' }, ({ request }) => {
-      release(request);
-    });
+      })
+      .onAfterResponse({ as: 'global' }, ({ request }) => {
+        release(request);
+      })
+  );
 
   function release(request: Request): void {
     const record = pending.get(request);
