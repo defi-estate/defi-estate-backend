@@ -88,3 +88,11 @@ describe('kyc schemas', () => {
     expect(kycReviewSchema.parse({ status: 'approved' }).notes).toBeNull();
   });
 });
+
+describe('amount bounds', () => {
+  it('rejects amounts above the i128 maximum', () => {
+    const wallet = `G${'A'.repeat(55)}`;
+    const tooBig = '170141183460469231731687303715884105728';
+    expect(mintSchema.safeParse({ walletAddress: wallet, amount: tooBig }).success).toBe(false);
+  });
+});
