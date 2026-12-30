@@ -21,6 +21,17 @@ describe('loadEnv', () => {
     expect(() => loadEnv({ JWT_SECRET: 'short' })).toThrow(/JWT_SECRET/);
   });
 
+  it('defaults TRUST_PROXY to false and parses true/false', () => {
+    expect(loadEnv(base).TRUST_PROXY).toBe(false);
+    expect(loadEnv({ ...base, TRUST_PROXY: '' }).TRUST_PROXY).toBe(false);
+    expect(loadEnv({ ...base, TRUST_PROXY: 'false' }).TRUST_PROXY).toBe(false);
+    expect(loadEnv({ ...base, TRUST_PROXY: 'true' }).TRUST_PROXY).toBe(true);
+  });
+
+  it('rejects a non-boolean TRUST_PROXY', () => {
+    expect(() => loadEnv({ ...base, TRUST_PROXY: 'yes' })).toThrow(/TRUST_PROXY/);
+  });
+
   it('rejects a malformed operator key without echoing other values', () => {
     expect(() => loadEnv({ ...base, OPERATOR_PUBLIC_KEY: 'nope' })).toThrow(/OPERATOR_PUBLIC_KEY/);
   });

@@ -108,6 +108,7 @@ const server = createApp({
   notifications,
   corsOrigins: parseCorsOrigins(env.CORS_ALLOWED_ORIGINS),
   rateLimitPerMinute: env.RATE_LIMIT_PER_MINUTE,
+  trustProxy: env.TRUST_PROXY,
   idempotencyStore: db ? new DrizzleIdempotencyStore(db) : new InMemoryIdempotencyStore(),
   pingDatabase: connection?.ping,
 })
