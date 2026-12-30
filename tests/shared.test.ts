@@ -55,7 +55,7 @@ describe('contract registry', () => {
   });
 
   it('throws for an undeployed contract', () => {
-    expect(() => getContractId('testnet', 'propertyToken')).toThrow(/no deployment/);
+    expect(() => getContractId('mainnet', 'propertyToken')).toThrow(/no deployment/);
   });
 });
 
