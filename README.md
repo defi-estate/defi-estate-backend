@@ -218,6 +218,7 @@ All settings are environment variables, validated at boot by `src/config/env.ts`
 | `STELLAR_RPC_URL`                                                                                    | network default         | Soroban RPC endpoint                                                          |
 | `STELLAR_ADMIN_SECRET`                                                                               | unset                   | whitelist, mint and distribute (never commit it)                              |
 | `RATE_LIMIT_PER_MINUTE`                                                                              | `120`                   | per client IP; `/health` and `/ready` are exempt                              |
+| `TRUST_PROXY`                                                                                        | `false`                 | trust `X-Forwarded-For` for rate limiting; only behind a proxy that overwrites it (see below) |
 | `S3_BUCKET`, `S3_ENDPOINT`, `S3_REGION`, `S3_ACCESS_KEY_ID`, `S3_SECRET_ACCESS_KEY`, `S3_PUBLIC_URL` | unset                   | image uploads (any S3-compatible store)                                       |
 | `EMAIL_PROVIDER`                                                                                     | unset                   | `resend`, or `log` to print emails locally                                    |
 | `EMAIL_PROVIDER_KEY`, `EMAIL_FROM`                                                                   | unset / example address | Resend API key and sender                                                     |
@@ -285,7 +286,7 @@ How the pieces fit together (request pipeline, contract calls, distributions, wo
 - **Distribution balances.** Distributions use the indexer's current holder balances. `snapshotLedger` is recorded but not used to look up historical balances, so distribute right after a period closes.
 - **Indexer cold start.** A token contract the indexer has never seen is read from about 24 hours back; older history needs a manual backfill.
 - **Single distributor ID.** There is one yield distributor ID per network (in `contracts.<network>.json`), not one per property.
-- **Rate limiting behind a proxy.** The limiter keys on the connecting IP and does not trust `X-Forwarded-For` (no setting enables it yet), so behind a load balancer all clients share one bucket. Raise `RATE_LIMIT_PER_MINUTE` or rate-limit at the proxy.
+- **Rate limiting behind a proxy.** By default the limiter keys on the connecting IP and ignores `X-Forwarded-For`, so behind a load balancer all clients share one bucket. Set `TRUST_PROXY=true` to key on the forwarded client IP instead — but only when a trusted proxy in front overwrites `X-Forwarded-For` and clients cannot reach the API directly. Otherwise anyone can forge the header and bypass the limit entirely.
 - **Process-local state.** Rate limiting and sign-in nonces are kept in process memory, so with several instances each one enforces its own limits and a nonce must be verified on the instance that issued it. Use sticky sessions or a single instance until these move to Redis.
 
 ## Contributing

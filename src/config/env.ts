@@ -21,6 +21,15 @@ const envSchema = z.object({
   STELLAR_ADMIN_SECRET: optional(z.string().min(1)),
   STELLAR_RPC_URL: optional(z.string().url()),
   RATE_LIMIT_PER_MINUTE: z.coerce.number().int().positive().default(120),
+  // Honour X-Forwarded-For in the rate limiter. Only safe behind a proxy
+  // that overwrites the header; see README "Configuration".
+  TRUST_PROXY: z.preprocess(
+    (value) => (value === '' ? undefined : value),
+    z
+      .enum(['true', 'false'])
+      .optional()
+      .transform((value) => value === 'true'),
+  ),
   // S3-compatible storage for property image uploads. All optional so the API
   // still boots without storage configured; uploads fail at request time.
   S3_BUCKET: optional(z.string().min(1)),
