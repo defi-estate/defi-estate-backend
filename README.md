@@ -34,7 +34,7 @@ The API lists properties, verifies investors (KYC), and holds the Stellar admin 
 - **Event indexer.** Follows token `mint` / `transfer` / `burn` events to keep holder balances current.
 - **Email notifications.** KYC decisions and new yield go through an outbox with retries.
 - **Audit log.** Records every operator action with before/after snapshots.
-- **Production basics.** Consistent response envelope, per-IP rate limiting, `Idempotency-Key` support, structured request logs with request IDs, liveness/readiness probes, and Swagger docs at `/docs`.
+- **Production basics.** Consistent response envelope, per-IP rate limiting, `Idempotency-Key` support, structured request logs with request IDs, liveness/readiness probes, and OpenAPI docs at `/docs`.
 
 ## Quick start
 
@@ -46,7 +46,7 @@ bun run db:up          # start Postgres + Redis (docker-compose.dev.yml)
 cp .env.example .env   # then set JWT_SECRET, see below
 bun run db:migrate     # apply the migrations in drizzle/
 bun run db:seed        # load demo properties (safe to run twice)
-bun run dev            # http://localhost:3001, Swagger UI at /docs
+bun run dev            # http://localhost:3001, API docs at /docs
 ```
 
 In `.env`, set at least:
@@ -146,7 +146,7 @@ Conventions:
 
 ## Endpoints
 
-Full request and response schemas are in Swagger at `/docs` (JSON at `/docs/json`).
+Full request and response schemas are in the OpenAPI docs at `/docs` (JSON at `/docs/json`).
 
 | Method | Path                            | Who       | Description                                                                               |
 | ------ | ------------------------------- | --------- | ----------------------------------------------------------------------------------------- |
@@ -266,8 +266,8 @@ The image runs as a non-root user, listens on `3001` and has a `HEALTHCHECK` on 
 
 | Path                  | What it is                                                                      |
 | --------------------- | ------------------------------------------------------------------------------- |
-| `src/index.ts`        | entry point: env, database, optional services, Swagger, workers, shutdown       |
-| `src/app.ts`          | `createApp(deps)`: the Elysia app without Swagger, built from injected services |
+| `src/index.ts`        | entry point: env, database, optional services, API docs, workers, shutdown       |
+| `src/app.ts`          | `createApp(deps)`: the Elysia app without the docs UI, built from injected services |
 | `src/routes/`         | route plugins: health, auth, properties, kyc, distributions, audit              |
 | `src/middleware/`     | auth, error envelope, rate limit, request log, idempotency                      |
 | `src/services/`       | auth, Stellar contract calls, distributions, audit, cache, storage, email       |

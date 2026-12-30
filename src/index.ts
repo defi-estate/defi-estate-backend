@@ -1,4 +1,4 @@
-import { swagger } from '@elysiajs/swagger';
+import { openapi } from '@elysiajs/openapi';
 import { createApp } from './app';
 import { loadEnv, parseCorsOrigins } from './config/env';
 import { createDatabase } from './db';
@@ -112,8 +112,9 @@ const server = createApp({
   pingDatabase: connection?.ping,
 })
   .use(
-    swagger({
+    openapi({
       path: '/docs',
+      specPath: '/docs/json',
       documentation: {
         info: {
           title: 'defi-estate API',
