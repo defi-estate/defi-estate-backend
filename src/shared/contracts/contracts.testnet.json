@@ -3,7 +3,7 @@
   "rpcUrl": "https://soroban-testnet.stellar.org",
   "networkPassphrase": "Test SDF Network ; September 2015",
   "contracts": {
-    "propertyToken": null,
-    "yieldDistributor": null
+    "propertyToken": "CAZ6AXA22KQT56OM2H4CS53UGYA53UY5AZZK6WP3BHYCYXTLMKKIBAIP",
+    "yieldDistributor": "CBSY3QJQPYCGBKA7YF4XQXEVJ47D24Q6BJXOF7DYXANRABQG7E3N6YO6"
   }
 }
