@@ -18,7 +18,7 @@
 ## Repositories
 
 - **[defi-estate-frontend](https://github.com/defi-estate/defi-estate-frontend)**: Next.js App Router. Server components fetch from this API; client components handle wallet connection.
-- **defi-estate-backend** (this repo): Elysia app built by `createApp(deps)` in `src/app.ts` so tests can inject an in-memory repository. Routes validate input with the zod schemas in `src/shared/schemas` and return the `ApiResponse<T>` envelope. Swagger is mounted at `/docs` in `src/index.ts`.
+- **defi-estate-backend** (this repo): Elysia app built by `createApp(deps)` in `src/app.ts` so tests can inject an in-memory repository. Routes validate input with the zod schemas in `src/shared/schemas` and return the `ApiResponse<T>` envelope. The OpenAPI docs are mounted at `/docs` in `src/index.ts`.
 - **`src/shared`**: domain types, validation and the per-network contract registry. Mirrored in the frontend repo; keep both copies in sync.
 - **[defi-estate-contract](https://github.com/defi-estate/defi-estate-contract)**: Soroban workspace with `property-token` and `yield-distributor`.
 

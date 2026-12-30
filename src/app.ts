@@ -41,7 +41,7 @@ export interface AppDeps {
   logRequest?: (entry: RequestLogEntry) => void;
 }
 
-/** The API without swagger, so tests can build it cheaply from in-memory dependencies. */
+/** The API without the docs UI, so tests can build it cheaply from in-memory dependencies. */
 export function createApp(deps: AppDeps) {
   const { auth, properties, kyc, audit, distributions } = deps;
 
