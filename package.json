@@ -4,6 +4,7 @@
   "description": "Backend API for defi-estate",
   "module": "src/index.ts",
   "type": "module",
+  "license": "MIT",
   "private": true,
   "scripts": {
     "dev": "bun --watch src/index.ts",

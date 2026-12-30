@@ -293,3 +293,7 @@ How the pieces fit together (request pipeline, contract calls, distributions, wo
 See [CONTRIBUTING.md](CONTRIBUTING.md). In short: branch from `main`, one logical change per commit using [Conventional Commits](https://www.conventionalcommits.org/), `make check` must pass, and changes to `src/shared` must be mirrored in the frontend repo. Agent-specific rules are in [CLAUDE.md](CLAUDE.md).
 
 Never commit `.env` files or secret keys. Report vulnerabilities privately to the maintainers.
+
+## License
+
+[MIT](LICENSE)
