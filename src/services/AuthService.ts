@@ -1,4 +1,4 @@
-import { randomBytes } from 'node:crypto';
+import { createHash, randomBytes } from 'node:crypto';
 import { Keypair } from '@stellar/stellar-sdk';
 import { SignJWT, jwtVerify } from 'jose';
 import type { AuthChallenge, AuthToken, AuthVerifyInput } from '../shared';
@@ -139,12 +139,21 @@ function assertPublicKey(publicKey: string): void {
   }
 }
 
-function verifySignature(publicKey: string, nonce: string, signature: string): boolean {
+/** Prefix wallets prepend before hashing and signing a message (SEP-53). */
+const SEP53_PREFIX = 'Stellar Signed Message:\n';
+
+/**
+ * Accepts a signature over the raw nonce bytes (scripts using a Keypair) or over
+ * the SEP-53 hash of the nonce, which is what `signMessage` in Freighter and other
+ * wallets produces. Both prove control of the key.
+ */
+export function verifySignature(publicKey: string, message: string, signature: string): boolean {
   try {
-    return Keypair.fromPublicKey(publicKey).verify(
-      Buffer.from(nonce, 'utf8'),
-      Buffer.from(signature, 'base64'),
-    );
+    const keypair = Keypair.fromPublicKey(publicKey);
+    const bytes = Buffer.from(message, 'utf8');
+    const signatureBytes = Buffer.from(signature, 'base64');
+    const sep53Hash = createHash('sha256').update(SEP53_PREFIX).update(bytes).digest();
+    return keypair.verify(bytes, signatureBytes) || keypair.verify(sep53Hash, signatureBytes);
   } catch {
     return false;
   }

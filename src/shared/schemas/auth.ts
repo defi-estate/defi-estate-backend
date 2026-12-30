@@ -13,8 +13,9 @@ export const authChallengeSchema = z.object({
 export type AuthChallengeInput = z.infer<typeof authChallengeSchema>;
 
 /**
- * The client signs the UTF-8 bytes of `nonce` with the secret key for
- * `publicKey` and sends the base64-encoded ed25519 signature.
+ * The client signs `nonce` with the secret key for `publicKey`, either as a
+ * SEP-53 message (wallets) or as raw UTF-8 bytes (scripts), and sends the
+ * base64-encoded ed25519 signature.
  */
 export const authVerifySchema = z.object({
   publicKey: stellarPublicKeySchema,

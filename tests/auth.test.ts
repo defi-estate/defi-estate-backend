@@ -1,6 +1,7 @@
+import { createHash } from 'node:crypto';
 import { describe, expect, it } from 'bun:test';
 import { Keypair } from '@stellar/stellar-sdk';
-import { AuthService } from '../src/services/AuthService';
+import { AuthService, verifySignature } from '../src/services/AuthService';
 import { InMemoryIdempotencyStore } from '../src/middleware/idempotency';
 import { InMemoryUserRepository } from '../src/repositories/UserRepository';
 import { buildTestApp, JWT_SECRET } from './helpers';
@@ -29,6 +30,29 @@ describe('wallet sign-in', () => {
     });
     expect(res.status).toBe(401);
     expect(res.body.error.code).toBe('UNAUTHORIZED');
+  });
+
+  it('accepts a SEP-53 wallet signature, as Freighter signMessage produces', async () => {
+    const { call } = buildTestApp();
+    const keypair = Keypair.random();
+    const { body } = await call('POST', '/auth/challenge', { publicKey: keypair.publicKey() });
+    const hash = createHash('sha256')
+      .update(`Stellar Signed Message:\n${body.data.nonce}`)
+      .digest();
+    const res = await call('POST', '/auth/verify', {
+      publicKey: keypair.publicKey(),
+      nonce: body.data.nonce,
+      signature: keypair.sign(hash).toString('base64'),
+    });
+    expect(res.status).toBe(200);
+  });
+
+  it('matches the SEP-53 test vector', () => {
+    const address = 'GBXFXNDLV4LSWA4VB7YIL5GBD7BVNR22SGBTDKMO2SBZZHDXSKZYCP7L';
+    const signature =
+      'fO5dbYhXUhBMhe6kId/cuVq/AfEnHRHEvsP8vXh03M1uLpi5e46yO2Q8rEBzu3feXQewcQE5GArp88u6ePK6BA==';
+    expect(verifySignature(address, 'Hello, World!', signature)).toBe(true);
+    expect(verifySignature(address, 'Hello, world!', signature)).toBe(false);
   });
 
   it('consumes a nonce on first use', async () => {
