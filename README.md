@@ -63,7 +63,7 @@ Contract calls, image uploads and emails each switch on only when their settings
 Sign-in proves control of a Stellar account:
 
 1. `POST /auth/challenge` with `{ "publicKey": "G..." }` returns a single-use `nonce`, valid for 5 minutes.
-2. The wallet signs the UTF-8 bytes of the nonce with its secret key (ed25519).
+2. The wallet signs the nonce as a [SEP-53](https://github.com/stellar/stellar-protocol/blob/master/ecosystem/sep-0053.md) message (Freighter's `signMessage`). Scripts may sign the raw UTF-8 bytes of the nonce instead.
 3. `POST /auth/verify` with `{ publicKey, nonce, signature }` (signature base64-encoded) returns a JWT.
 
 Send the token as `Authorization: Bearer <token>`. A new account is registered as an `investor` on first sign-in. Accounts listed in `OPERATOR_PUBLIC_KEY` are promoted to `operator` on boot. Roles are read from the database on every request, so a role change applies immediately, without a new token.
@@ -93,7 +93,7 @@ const { data: session } = await post('/auth/verify', {
 console.log(session.token);
 ```
 
-In the browser, have the wallet (e.g. Freighter) sign the nonce the same way.
+In the browser, pass the nonce to Freighter's `signMessage` and send the returned base64 signature.
 
 ## Using the API
 

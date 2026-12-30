@@ -37,7 +37,7 @@ export function authRoutes(auth: AuthService) {
         detail: {
           summary: 'Request a sign-in nonce',
           description:
-            'Returns a single-use nonce for the given Stellar public key. Sign the UTF-8 bytes of the nonce with the matching secret key and send the base64 signature to /auth/verify.',
+            'Returns a single-use nonce for the given Stellar public key. Sign it with a wallet (SEP-53 signMessage) or sign its UTF-8 bytes with the matching secret key, then send the base64 signature to /auth/verify.',
         },
         response: { 200: challengeResponse, 400: apiErrorSchema, 503: apiErrorSchema },
       },
